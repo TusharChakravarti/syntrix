@@ -1,6 +1,6 @@
 import asyncio
 
-from app.services.github_service import     get_github_installations,get_installation_repositories,create_installation_access_token,get_repository_branches
+from app.services.github_service import    get_github_installations,get_installation_repositories,create_installation_access_token,get_repository_branches
 
 
 async def main():
