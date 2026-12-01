@@ -124,3 +124,4 @@ async def delete_organization_details(
 
     
     return {"message": "Organization deleted successfully"}
+
