@@ -50,4 +50,21 @@ async def save_repository(
         raise
     
 
+async def get_repository(
+        db:AsyncSession,
+        repository_id:int
 
+):
+    return await db.get(Repository,repository_id)
+
+async def get_organization_repositories(
+        db:AsyncSession,
+        organization_id:int
+):
+    result = await db.execute(
+        select(Repository).where(
+            Repository.organization_id == organization_id
+        )
+    )
+
+    return result.scalars().all()
