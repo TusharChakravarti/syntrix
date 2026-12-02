@@ -5,6 +5,7 @@ from app.services.github_service import    get_github_installations,get_installa
 
 async def main():
     installations = await get_github_installations()
+    print(installations)
     installation_id = installations[0]["id"]
     access_token = await create_installation_access_token(installation_id)
     repositories = await get_installation_repositories(installation_id)
