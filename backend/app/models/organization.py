@@ -7,6 +7,7 @@ from app.models.base import Base
 if TYPE_CHECKING:
     from app.models.organization_membership import OrganizationMembership
     from app.models.repository import Repository
+    from app.models.github_installation import GitHubInstallation
 
 
 
@@ -27,6 +28,7 @@ class Organization(Base):
 
     )
 
+
     created_at:Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -41,5 +43,12 @@ class Organization(Base):
     repositories:Mapped[list["Repository"]]  = relationship(
         back_populates="organization"
     )
+
+    github_installation:Mapped["GitHubInstallation | None"] = relationship(
+        back_populates="organization",
+        uselist=False
+    )
+
+
 
 # one org can have many repo
