@@ -22,7 +22,11 @@ async def save_repository(
         existing_repository = result.scalar_one_or_none()
     
         if existing_repository:
-            return existing_repository
+           if existing_repository.organization_id != organization_id:
+               raise ValueError(
+                   "Repository is already connected to another organization"
+               )
+           return existing_repository
           
         repository = Repository(
             organization_id  = organization_id,
