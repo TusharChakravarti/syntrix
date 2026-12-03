@@ -1,5 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.github_installation import GitHubInstallation
+from sqlalchemy import select
+from fastapi import HTTPException
 
 async def save_github_installation(
         db:AsyncSession,
@@ -26,3 +28,15 @@ async def save_github_installation(
     except Exception:
         await db.rollback()
         raise
+
+async def get_github_installation_by_organization(
+        db:AsyncSession,
+        organization_id:int
+):
+    result = await db.execute(
+        select(GitHubInstallation).where(
+            GitHubInstallation.organization_id ==organization_id
+        )
+    )
+
+    return result.scalar_one_or_none()

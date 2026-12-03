@@ -9,9 +9,9 @@ from app.services.repository_service import (
      save_repository
 )
 from app.services.github_service import(
-    get_github_installations,
-    get_installation_repositories
-)
+   get_installation_repositories,
+    )
+from app.services.github_installations_service import get_github_installation_by_organization
 
 
 router = APIRouter(tags = ["repository"])
@@ -62,23 +62,32 @@ async def import_repository_route(
     request:RepositoryImportRequest,
     db:AsyncSession = Depends(get_db)
 ):
-    installations = await get_github_installations()
+    installation = await get_github_installation_by_organization(
+        db,
+        organization_id
+    )
 
-    if not installations:
+    if not installation:
         raise HTTPException(
             status_code=404,
-            detail="No Github App installation found"
+            detail="GitHub installation not connected to this organization"
         )
 
-    installation_id = installations[0]["id"]
+    installation_id = installation.installation_id
 
     github_repositories = await get_installation_repositories(
         installation_id
     )
 
+    if len(request.github_repo_ids) != len(set(request.github_repo_ids)):
+        raise HTTPException(
+            status_code=400,
+            detail = "Duplicate repository IDs are not allowed"
+        )
+
     selected_repositories = [repo for repo in github_repositories if repo["id"] in request.github_repo_ids ]
 
-    if(len(selected_repositories) != len(set(request.github_repo_ids))):
+    if len(selected_repositories) != len(request.github_repo_ids):
         raise HTTPException(
             status_code=400,
             detail ="One or more selected repositories are not accessible "
@@ -87,14 +96,18 @@ async def import_repository_route(
     saved_repositories = []
 
     for github_repo in selected_repositories:
-        repository = await save_repository(
-           db,
-           organization_id,
-           github_repo
-        )
+        try:
+            repository = await save_repository(
+            db,
+            organization_id,
+            github_repo
+            )
 
-        saved_repositories.append(repository)
+            saved_repositories.append(repository)
 
-    return saved_repositories
-    
-    
+            return saved_repositories
+        except ValueError as error:
+            raise HTTPException(
+                status_code=409,
+                detail = str(error)
+            )
