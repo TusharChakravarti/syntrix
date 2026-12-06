@@ -7,11 +7,15 @@ PYTHON_LANGUAGE = Language(tspython.language())
 parser = Parser(PYTHON_LANGUAGE)
 
 source_code = """
-def greet(name):
-    message = "Hello" + name
-    return message
+def greet():
+    pass
 
-greet("Syntrix")
+class User:
+    def get_name(self):
+        pass
+
+    def update_name(self, name):
+        pass
 """
 
 
@@ -25,65 +29,100 @@ tree = parser.parse(source_bytes)
 
 root_node = tree.root_node
 
-# print(root_node)
 
-# Inspect root node
-print("Node type:",root_node.type)
-print("Is named:",root_node.is_named)
-print("Number of children:",root_node.child_count)
+extracted_functions = []
+def extract_function(node):
+    if node.type == "function_definition":
 
-# Inspect direct children of root
+      
+        name_node = node.child_by_field_name("name")
+        parameter_node = node.child_by_field_name("parameters")
 
-for child in root_node.children:
-    print("Child type:",child.type)
+        function_name = source_bytes[name_node.start_byte:name_node.end_byte].decode("utf-8")
+
+        parameters = []
+
+        for parameter in parameter_node.named_children:
+            name_node = None
+  
+
+        
+
+            for child in parameter.named_children:
+                if(child.type == "identifier"):
+                    name_node = child
+                    break
+
+            if name_node:
+                parameter_name = source_bytes[name_node.start_byte:name_node.end_byte].decode("utf-8")
+
+                parameters.append(parameter_name)
+
+        function_info = {
+            "name":function_name,
+            "parameters":parameters,
+            "start_line":node.start_point.row+1,
+            "end_line":node.end_point.row+1,
+            "start_byte":node.start_byte,
+            "end_byte":node.end_byte
+
+        }
+        extracted_functions.append(function_info)
+
+      
 
 
-function_node = root_node.children[0]
-
-# print("Function node type:",function_node.type)
-# print("Function node is named:",function_node.is_named)
-# print("Function node children:",function_node.child_count)
-
-# # Inspect its direct children
-
-# for child in function_node.children:
-#     print("child:",child.type)
+    for child in node.children:
+        extract_function(child)
 
 
-# print("\nAll children:")
 
-# for child in function_node.children:
-#     print(child.type)
 
-# print("\nNamed children:")
+# extract_function(root_node)
+# print(extracted_functions)
 
-# for child in function_node.named_children:
-#     print(child.type)
+extracted_classes = []
+def inspect_classes(node):
+   if(node.type=="class_definition"):
+       print("class found")
+
+       name_node= node.child_by_field_name("name")
+       body_node = node.child_by_field_name("body")
+
     
 
+       class_name= source_bytes[name_node.start_byte:name_node.end_byte].decode("utf-8")
+       methods = []
+    
+       for child in body_node.named_children:
+          if child.type == "function_definition":
+            method_name_node = child.child_by_field_name("name")
 
-# name_node = function_node.child_by_field_name("name")
+            method_name = source_bytes[method_name_node.start_byte:method_name_node.end_byte].decode("utf-8")
+            methods.append(method_name)
 
-# print(name_node)
-# print(name_node.type)
+        
+       class_info ={
+           "name":class_name,
+           "methods":methods
+       }
 
-# function_name = source_bytes[
-#     name_node.start_byte:name_node.end_byte
-# ].decode("utf-8")
+       extracted_classes.append(class_info)
 
-# print("Function Name:",function_name)
+        
 
+      
 
-# parameter_node = function_node.child_by_field_name("parameters")
-# body_node = function_node.child_by_field_name("body")
+   for child in node.children:
+       inspect_classes(child)
 
-# print("Parameters:",source_bytes[parameter_node.start_byte:parameter_node.end_byte].decode("utf-8"))
-# print("Body:",source_bytes[body_node.start_byte:body_node.end_byte].decode("utf-8"))
-
-def extract_function(node):
-    if node.ty
-
-
+    
+   
 
 
-extract_function(root_node)
+
+inspect_classes(root_node)
+
+print(extracted_classes)
+
+
