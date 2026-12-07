@@ -7,15 +7,14 @@ PYTHON_LANGUAGE = Language(tspython.language())
 parser = Parser(PYTHON_LANGUAGE)
 
 source_code = """
-def greet():
-    pass
-
 class User:
-    def get_name(self):
-        pass
 
-    def update_name(self, name):
-        pass
+    def __init__(self, name, age):
+        self.name = name
+        self.age = age
+
+    def get_name(self):
+        return self.name
 """
 
 
@@ -97,9 +96,54 @@ def inspect_classes(node):
        for child in body_node.named_children:
           if child.type == "function_definition":
             method_name_node = child.child_by_field_name("name")
+            parameter_node = child.child_by_field_name("parameters")
 
             method_name = source_bytes[method_name_node.start_byte:method_name_node.end_byte].decode("utf-8")
-            methods.append(method_name)
+
+            parameters = []
+
+            for parameter in parameter_node.named_children:
+                name_node = None
+
+                if parameter.type =="identifier":
+                    name_node = parameter
+                else:
+                    for param_child in parameter.named_children:
+
+                        if param_child.type == "identifier":
+
+                          name_node = param_child
+
+                          break
+
+                if name_node:
+
+                    parameter_name = source_bytes[name_node.start_byte:name_node.end_byte].decode("utf-8")
+    
+                    parameters.append(parameter_name)
+
+            method_type = (
+                "constructor" if method_name == "__init__" else "method"
+            )
+
+            method_info = {
+                "name":method_name,
+                "type":method_type,
+                "parameters":parameters,
+                "start_line":child.start_point.row+1,
+                "end_line":child.end_point.row + 1
+            }
+
+            methods.append(method_info)
+
+
+
+                    
+
+
+
+
+  
 
         
        class_info ={

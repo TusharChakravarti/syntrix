@@ -1,5 +1,5 @@
+if name_node:
 
-    print("Start point:",node.start_point)
-    print("End point:",node.end_point)
-    print("Start byte:",node.start_byte)
-    print("End byte:",node.end_byte)
+                    parameter_name = source_bytes[name_node.start_byte:name_node.end_byte].decode("utf-8")
+    
+                    parameters.append(parameter_name)
