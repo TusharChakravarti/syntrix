@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import String,DateTime,ForeignKey,Text,func
+from sqlalchemy import String,DateTime,ForeignKey,Text,func,Integer
 from  sqlalchemy.orm import Mapped,mapped_column,relationship
 from app.models.base import Base
 from typing import TYPE_CHECKING
@@ -36,6 +36,33 @@ class RepositoryIngestion(Base):
     error_message:Mapped[str | None] = mapped_column(
         Text,
         nullable=True
+    )
+    branch_name: Mapped[str | None] = mapped_column(
+    String(255),
+    nullable=True
+)
+
+    commit_sha: Mapped[str | None] = mapped_column(
+        String(40),
+        nullable=True
+    )
+
+    total_files: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0
+    )
+
+    processed_files: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0
+    )
+
+    failed_files: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0
     )
     created_at:Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
