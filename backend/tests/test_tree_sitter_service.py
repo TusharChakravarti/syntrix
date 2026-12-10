@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 
-from app.services.tree_sitter_service import (
+from app.services.extractors.python_extractor import (
     create_parser,
     parse_python_source,
 )

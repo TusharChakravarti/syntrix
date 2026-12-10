@@ -105,9 +105,11 @@ async def import_repository_route(
 
             saved_repositories.append(repository)
 
-            return saved_repositories
+   
         except ValueError as error:
             raise HTTPException(
                 status_code=409,
                 detail = str(error)
             )
+
+    return saved_repositories
