@@ -1,154 +1,305 @@
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
-from app.services import repository_file_service
+from app.services import repository_ingestion_service as service
 
 
-class FakeDispatcher:
-    def extract(self, file_path: str, source_code: str):
-        if "broken" in file_path:
-            raise ValueError("Unable to parse source")
+class FakeIngestion:
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+        self.id = None
+        self.commit_sha = None
+        self.total_files = 0
+        self.processed_files = 0
+        self.failed_files = 0
+        self.error_message = None
+        self.started_at = None
+        self.completed_at = None
 
-        return {
-            "file_path": file_path,
-            "source_code": source_code,
-            "has_syntax_errors": False,
-        }
+
+class FakeRepositoryFile:
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+
+class FakeResult:
+    def __init__(self, value):
+        self.value = value
+
+    def scalar_one_or_none(self):
+        return self.value
 
 
 @pytest.fixture
-def mock_github_api(monkeypatch):
-    async def fake_branch(owner, repo, branch, access_token):
-        return {
-            "commit": {
-                "sha": "commit123",
-                "commit": {
-                    "tree": {"sha": "tree123"}
-                },
-            }
-        }
-
-    async def fake_tree(owner, repo, tree_sha, access_token):
-        return {
-            "truncated": False,
-            "tree": [
-                {
-                    "path": "app/main.py",
-                    "type": "blob",
-                    "sha": "blob_python",
-                    "size": 100,
-                },
-                {
-                    "path": "src/main.cpp",
-                    "type": "blob",
-                    "sha": "blob_cpp",
-                    "size": 200,
-                },
-                {
-                    "path": "src/broken.java",
-                    "type": "blob",
-                    "sha": "blob_broken",
-                    "size": 150,
-                },
-            ],
-        }
-
-    async def fake_content(owner, repo, blob_sha, access_token):
-        contents = {
-            "blob_python": "def main(): pass",
-            "blob_cpp": "int main() {}",
-            "blob_broken": "invalid source",
-        }
-        return contents[blob_sha]
-
-    monkeypatch.setattr(
-        repository_file_service,
-        "get_repository_branch_commit",
-        fake_branch,
-    )
-    monkeypatch.setattr(
-        repository_file_service,
-        "get_repository_tree",
-        fake_tree,
-    )
-    monkeypatch.setattr(
-        repository_file_service,
-        "get_file_content",
-        fake_content,
+def repository():
+    return SimpleNamespace(
+        id=10,
+        organization_id=5,
+        full_name="test-owner/test-repo",
+        default_branch="main",
     )
 
 
-@pytest.mark.asyncio
-async def test_extract_repository_files_success(
-    mock_github_api,
-):
-    result = await repository_file_service.extract_repository_files(
-        owner="test-owner",
-        repo="test-repo",
-        branch="main",
-        access_token="fake-token",
-        dispatcher=FakeDispatcher(),
+@pytest.fixture
+def installation():
+    return SimpleNamespace(
+        installation_id=12345,
+        organization_id=5,
     )
 
-    assert result["repository"] == "test-owner/test-repo"
-    assert result["branch"] == "main"
-    assert result["commit_sha"] == "commit123"
-    assert result["tree_sha"] == "tree123"
 
-    assert result["total_files"] == 3
-    assert result["processed_files"] == 2
-    assert result["failed_files"] == 1
+@pytest.fixture
+def db():
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+    session.refresh = AsyncMock()
+    session.get = AsyncMock()
+    session.add = MagicMock()
+    session.add_all = MagicMock()
+    return session
 
-    assert len(result["files"]) == 2
-    assert len(result["errors"]) == 1
+
+@pytest.fixture
+def patch_models(monkeypatch):
+    monkeypatch.setattr(service, "RepositoryIngestion", FakeIngestion)
+    monkeypatch.setattr(service, "RepositoryFile", FakeRepositoryFile)
 
 
-@pytest.mark.asyncio
-async def test_extract_repository_files_supports_multiple_languages(
-    mock_github_api,
-):
-    result = await repository_file_service.extract_repository_files(
-        owner="test-owner",
-        repo="test-repo",
-        branch="main",
-        access_token="fake-token",
-        dispatcher=FakeDispatcher(),
-    )
+def make_extraction_result(files=None, errors=None):
+    files = files or []
+    errors = errors or []
 
-    extracted_languages = {
-        file["language"] for file in result["files"]
-    }
-
-    assert extracted_languages == {"python", "cpp"}
-
-    extracted_paths = {
-        file["path"] for file in result["files"]
-    }
-
-    assert extracted_paths == {
-        "app/main.py",
-        "src/main.cpp",
+    return {
+        "repository": "test-owner/test-repo",
+        "branch": "main",
+        "commit_sha": "abc123",
+        "tree_sha": "tree123",
+        "total_files": len(files) + len(errors),
+        "processed_files": len(files),
+        "failed_files": len(errors),
+        "files": files,
+        "errors": errors,
     }
 
 
 @pytest.mark.asyncio
-async def test_one_file_failure_does_not_stop_other_files(
-    mock_github_api,
+async def test_repository_not_found(db, patch_models):
+    db.execute.return_value = FakeResult(None)
+
+    with pytest.raises(ValueError, match="was not found"):
+        await service.ingest_repository(db, repository_id=999)
+
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_github_installation_not_found(
+    db,
+    repository,
+    patch_models,
 ):
-    result = await repository_file_service.extract_repository_files(
+    db.execute.side_effect = [
+        FakeResult(repository),
+        FakeResult(None),
+    ]
+
+    with pytest.raises(ValueError, match="No GitHub App installation"):
+        await service.ingest_repository(db, repository_id=10)
+
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_successful_repository_ingestion(
+    db,
+    repository,
+    installation,
+    patch_models,
+    monkeypatch,
+):
+    db.execute.side_effect = [
+        FakeResult(repository),
+        FakeResult(installation),
+    ]
+
+    async def fake_refresh(obj):
+        if isinstance(obj, FakeIngestion):
+            obj.id = 101
+
+    db.refresh.side_effect = fake_refresh
+
+    monkeypatch.setattr(
+        service,
+        "create_installation_access_token",
+        AsyncMock(return_value="test-access-token"),
+    )
+
+    extracted_files = [
+        {
+            "path": "app/main.py",
+            "sha": "blob123",
+            "language": "python",
+            "size": 500,
+            "structure": {"functions": [], "classes": []},
+        },
+        {
+            "path": "app/utils.py",
+            "sha": "blob456",
+            "language": "python",
+            "size": 300,
+            "structure": {"functions": [], "classes": []},
+        },
+    ]
+
+    extraction_mock = AsyncMock(
+        return_value=make_extraction_result(files=extracted_files)
+    )
+    monkeypatch.setattr(
+        service,
+        "extract_repository_files",
+        extraction_mock,
+    )
+
+    result = await service.ingest_repository(
+        db,
+        repository_id=10,
+    )
+
+    assert result.id == 101
+    assert result.status == "completed"
+    assert result.branch_name == "main"
+    assert result.commit_sha == "abc123"
+    assert result.total_files == 2
+    assert result.processed_files == 2
+    assert result.failed_files == 0
+    assert result.completed_at is not None
+
+    extraction_mock.assert_awaited_once_with(
         owner="test-owner",
         repo="test-repo",
         branch="main",
-        access_token="fake-token",
-        dispatcher=FakeDispatcher(),
+        access_token="test-access-token",
     )
 
-    successful_paths = {
-        file["path"] for file in result["files"]
-    }
+    db.add_all.assert_called_once()
+    assert len(db.add_all.call_args.args[0]) == 2
 
-    assert "app/main.py" in successful_paths
-    assert "src/main.cpp" in successful_paths
 
-    assert result["errors"][0]["path"] == "src/broken.java"
-    assert "Unable to parse source" in result["errors"][0]["error"]
+@pytest.mark.asyncio
+async def test_partial_extraction_failure(
+    db,
+    repository,
+    installation,
+    patch_models,
+    monkeypatch,
+):
+    db.execute.side_effect = [
+        FakeResult(repository),
+        FakeResult(installation),
+    ]
+
+    async def fake_refresh(obj):
+        if isinstance(obj, FakeIngestion):
+            obj.id = 102
+
+    db.refresh.side_effect = fake_refresh
+
+    monkeypatch.setattr(
+        service,
+        "create_installation_access_token",
+        AsyncMock(return_value="test-access-token"),
+    )
+
+    extracted_files = [
+        {
+            "path": "main.py",
+            "sha": "blob123",
+            "language": "python",
+            "size": 500,
+            "structure": {"functions": [], "classes": []},
+        }
+    ]
+
+    extraction_errors = [
+        {
+            "path": "broken.py",
+            "error": "Unable to decode file",
+        }
+    ]
+
+    monkeypatch.setattr(
+        service,
+        "extract_repository_files",
+        AsyncMock(
+            return_value=make_extraction_result(
+                files=extracted_files,
+                errors=extraction_errors,
+            )
+        ),
+    )
+
+    result = await service.ingest_repository(
+        db,
+        repository_id=10,
+    )
+
+    assert result.status == "completed"
+    assert result.total_files == 2
+    assert result.processed_files == 1
+    assert result.failed_files == 1
+    assert "broken.py" in result.error_message
+
+
+@pytest.mark.asyncio
+async def test_fatal_error_marks_ingestion_failed(
+    db,
+    repository,
+    installation,
+    patch_models,
+    monkeypatch,
+):
+    db.execute.side_effect = [
+        FakeResult(repository),
+        FakeResult(installation),
+    ]
+
+    async def fake_refresh(obj):
+        if isinstance(obj, FakeIngestion):
+            obj.id = 103
+
+    db.refresh.side_effect = fake_refresh
+
+    failed_ingestion = FakeIngestion(
+        repository=repository,
+        status="processing",
+        branch_name="main",
+    )
+    failed_ingestion.id = 103
+
+    db.get.return_value = failed_ingestion
+
+    monkeypatch.setattr(
+        service,
+        "create_installation_access_token",
+        AsyncMock(side_effect=RuntimeError("GitHub authentication failed")),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="GitHub authentication failed",
+    ):
+        await service.ingest_repository(
+            db,
+            repository_id=10,
+        )
+
+    db.rollback.assert_awaited_once()
+
+    assert failed_ingestion.status == "failed"
+    assert failed_ingestion.completed_at is not None
+    assert "GitHub authentication failed" in failed_ingestion.error_message

@@ -128,7 +128,7 @@ def test_imports_are_extracted(source):
         for item in result["imports"]
     }
 
-    assert '"react"' in modules
+    assert "react" in modules
 
 
 def test_exports_are_extracted(source):

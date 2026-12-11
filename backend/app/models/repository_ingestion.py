@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.models.repository import Repository
-
+    from app.models.repository_file import RepositoryFile
 
 
 class RepositoryIngestion(Base):
@@ -73,3 +73,7 @@ class RepositoryIngestion(Base):
     repository:Mapped["Repository"] = relationship(
         back_populates="ingestions"
     )
+    files: Mapped[list["RepositoryFile"]] = relationship(
+    back_populates="ingestion",
+    cascade="all, delete-orphan",
+)

@@ -1,18 +1,32 @@
-from fastapi import APIRouter,HTTPException,Depends
+import logging
+from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
-from app.schemas.repository import (RepositoryResponse,RepositoryImportRequest)
+
+from app.schemas.repository import (
+    RepositoryResponse,
+    RepositoryImportRequest,
+    RepositoryIngestionRequest,
+    RepositoryIngestionResponse,
+)
+
 from app.services.repository_service import (
     get_repository,
-    get_organization_repositories,
-     save_repository
+    get_organization_repositories as fetch_organization_repositories,
+    save_repository,
 )
-from app.services.github_service import(
-   get_installation_repositories,
-    )
-from app.services.github_installations_service import get_github_installation_by_organization
 
+from app.services.github_service import get_installation_repositories
+
+from app.services.github_installations_service import (
+    get_github_installation_by_organization,
+)
+
+from app.services.repository_ingestion_service import ingest_repository
+
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags = ["repository"])
 
@@ -26,7 +40,7 @@ async def get_organization_repositories_route(
    db:AsyncSession = Depends(get_db)
     
 ):
-    repositories = await get_organization_repositories(
+    repositories = await fetch_organization_repositories(
         db,
         organization_id
     )
@@ -113,3 +127,64 @@ async def import_repository_route(
             )
 
     return saved_repositories
+
+
+@router.post(
+    "/repositories/{repository_id}/ingestions",
+    response_model=RepositoryIngestionResponse,
+    status_code=201,
+)
+async def create_repository_ingestion_route(
+    repository_id: int,
+    request: RepositoryIngestionRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    # Verify that the repository exists.
+    repository = await get_repository(db, repository_id)
+
+    if repository is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Repository not found",
+        )
+
+    # Verify that its organization has a GitHub installation.
+    installation = await get_github_installation_by_organization(
+        db,
+        repository.organization_id,
+    )
+
+    if installation is None:
+        raise HTTPException(
+            status_code=409,
+            detail="GitHub installation not connected to this organization",
+        )
+
+    # Use the requested branch, or the repository's default branch.
+    branch = request.branch if request else None
+
+    try:
+        ingestion = await ingest_repository(
+            db=db,
+            repository_id=repository_id,
+            branch=branch,
+        )
+
+        return ingestion
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        ) from error
+
+    except Exception as error:
+        logger.exception(
+            "Repository ingestion failed for repository_id=%s",
+            repository_id,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Repository ingestion failed. Check the ingestion record for details.",
+        ) from error
