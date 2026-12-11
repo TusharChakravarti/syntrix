@@ -92,12 +92,16 @@ enum Status {
 def test_extracts_imports_and_exports():
     result = parse_typescript_source("""
 import { User as AppUser } from "./models";
+
 export interface User {
     id: number;
 }
 """)
-    assert result["imports"][0]["module"] == '"./models"'
-    assert result["imports"][0]["imports"][0]["alias"] == "AppUser"
+
+    assert result["imports"][0]["module"] == "./models"
+    assert result["imports"][0]["names"][0]["alias"] == "AppUser"
+    assert result["imports"][0]["names"][0]["name"] == "User"
+
     assert result["exports"][0]["name"] == "User"
 
 
