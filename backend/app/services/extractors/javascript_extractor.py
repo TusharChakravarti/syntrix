@@ -364,7 +364,8 @@ def _extract_imports_and_exports(root: Any, source: bytes):
             declaration = _field(node, "declaration")
             clause = _first_child(node, {"export_clause"})
             module = _module_path(_field(node, "source"), source)
-            is_default = stripped.startswith("export default")
+            normalized_statement = " ".join(stripped.split())
+            is_default = normalized_statement.startswith("export default")
 
             names = (
                 _extract_export_specifiers(clause, source)
@@ -373,12 +374,45 @@ def _extract_imports_and_exports(root: Any, source: bytes):
             )
             if not names and stripped.startswith("export *"):
                 names = [{"name": "*", "alias": None, "kind": "namespace", "is_type_only": False}]
+
             if is_default:
                 if names:
                     names[0]["alias"] = "default"
                     names[0]["is_default"] = True
                 else:
-                    names = [{"name": "default", "alias": "default", "kind": "default", "is_type_only": False, "is_default": True}]
+                    # Handles: export default User
+                    named_children = [
+                        child for child in _children(node)
+                        if child.type not in {
+                            "export_clause",
+                            "comment",
+                        }
+                    ]
+
+                    local_name = None
+
+                    for child in named_children:
+                        if child.type == "identifier":
+                            local_name = get_node_text(child, source)
+                            break
+
+                    if local_name:
+                        names = [{
+                            "name": local_name,
+                            "alias": "default",
+                            "kind": "default",
+                            "is_type_only": False,
+                            "is_default": True,
+                        }]
+                    else:
+                        names = [{
+                            "name": "default",
+                            "alias": "default",
+                            "kind": "default",
+                            "is_type_only": False,
+                            "is_default": True,
+                        }]
+            
 
             exports.append({
                 "name": (names[0].get("alias") or names[0]["name"]) if names else None,

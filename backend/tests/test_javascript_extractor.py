@@ -184,3 +184,83 @@ def test_normalized_output_matches_shared_schema():
     assert normalized.language == "javascript"
     assert normalized.file_path == "hello.js"
     assert len(normalized.functions) == 1
+
+
+def test_exported_function_has_correct_symbol_name():
+    from app.services.extractors.javascript_extractor import (
+        parse_javascript_source,
+    )
+
+    result = parse_javascript_source(
+        """
+        export function signup(req, res) {
+            return res.json({ success: true });
+        }
+        """
+    )
+
+    assert len(result["exports"]) == 1
+
+    export = result["exports"][0]
+
+    assert export["name"] == "signup"
+    assert export["names"][0]["name"] == "signup"
+    assert export["names"][0]["kind"] == "function"
+
+
+def test_exported_variable_and_aliased_export():
+    from app.services.extractors.javascript_extractor import (
+        parse_javascript_source,
+    )
+
+    result = parse_javascript_source(
+        """
+        const signup = () => true;
+        const logout = () => false;
+
+        export { signup, logout as signOut };
+        """
+    )
+
+    exports = result["exports"]
+
+    assert len(exports) == 1
+
+    names = exports[0]["names"]
+
+    assert names == [
+        {
+            "name": "signup",
+            "alias": "signup",
+            "kind": "named",
+            "is_type_only": False,
+        },
+        {
+            "name": "logout",
+            "alias": "signOut",
+            "kind": "named",
+            "is_type_only": False,
+        },
+    ]
+
+
+def test_default_export_with_multiple_spaces():
+    from app.services.extractors.javascript_extractor import (
+        parse_javascript_source,
+    )
+
+    result = parse_javascript_source(
+        """
+        const User = {};
+        export  default User;
+        """
+    )
+
+    assert len(result["exports"]) == 1
+
+    export = result["exports"][0]
+
+    assert export["name"] == "default"
+    assert export["names"][0]["name"] == "User"
+    assert export["names"][0]["alias"] == "default"
+    assert export["names"][0]["is_default"] is True

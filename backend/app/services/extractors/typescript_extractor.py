@@ -402,8 +402,9 @@ def _extract_imports_and_exports(root: Any, source: bytes):
             declaration = _field(node, "declaration")
             module = _module_path(_field(node, "source"), source)
             clause = _first_child(node, {"export_clause"})
-            is_default = stripped.startswith("export default")
-            is_type_only = stripped.startswith("export type ")
+            normalized_statement = " ".join(stripped.split())
+            is_default = normalized_statement.startswith("export default")
+            is_type_only = normalized_statement.startswith("export type ")
 
             names = (
                 _extract_export_specifiers(clause, source, is_type_only)
