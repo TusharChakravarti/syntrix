@@ -150,6 +150,8 @@ def _is_path_alias(module_specifier: str) -> bool:
     )
 
 
+
+
 def _module_candidates(
     source_file: str,
     module_specifier: str,
@@ -157,8 +159,9 @@ def _module_candidates(
     """
     Generate repository paths in resolution-precedence order.
 
-    A dotted basename such as user.service is extensionless unless
-    its suffix is a known source or asset extension.
+    Explicit JS/TS extensions use extension substitution precedence.
+    Extensionless imports retain multiple possible candidates so
+    ambiguity can be detected.
     """
 
     source_directory = posixpath.dirname(source_file)
@@ -175,21 +178,24 @@ def _module_candidates(
         if normalized not in candidates:
             candidates.append(normalized)
 
-    add(base_path)
-
     extension = posixpath.splitext(base_path)[1].lower()
 
     if extension in EXTENSION_SUBSTITUTIONS:
+        # TypeScript extension substitution precedence.
         for replacement in EXTENSION_SUBSTITUTIONS[extension]:
             add(base_path[: -len(extension)] + replacement)
 
-    elif extension in SOURCE_EXTENSIONS or extension in ASSET_EXTENSIONS:
-        pass
-
     else:
+        add(base_path)
+
+        if extension in SOURCE_EXTENSIONS or extension in ASSET_EXTENSIONS:
+            return candidates
+
+        # Extensionless imports.
         for source_extension in SOURCE_EXTENSIONS:
             add(base_path + source_extension)
 
+        # Directory index resolution.
         for source_extension in SOURCE_EXTENSIONS:
             add(
                 posixpath.join(
@@ -210,21 +216,17 @@ def _resolve_module_file(
     """
     Resolve a module specifier to a repository file.
 
-    Returns:
-        (target_file, status, reason)
-
-    If multiple repository files match an extensionless or substituted
-    module path, report ambiguity instead of silently choosing one.
+    Explicit-extension imports follow substitution precedence.
+    Extensionless imports report ambiguity when multiple candidates
+    exist rather than silently selecting a potentially wrong provider.
     """
 
     if not module_specifier:
         return None, "unresolved", "missing_module_specifier"
 
-    # Project aliases are not external npm packages.
     if _is_path_alias(module_specifier):
         return None, "unresolved", "path_alias_not_supported"
 
-    # Bare package imports are external dependencies.
     if not module_specifier.startswith("."):
         return None, "external", "non_relative_module_specifier"
 
@@ -242,10 +244,21 @@ def _resolve_module_file(
     if not matching_files:
         return None, "unresolved", "module_file_not_found"
 
+    extension = posixpath.splitext(
+        _normalize_path(module_specifier)
+    )[1].lower()
+
+    # Explicit JS/TS extension: use the first matching candidate
+    # according to extension substitution precedence.
+    if extension in EXTENSION_SUBSTITUTIONS:
+        return matching_files[0], "resolved", None
+
+    # Extensionless imports: don't guess between providers.
     if len(matching_files) > 1:
         return None, "ambiguous", "multiple_module_file_matches"
 
     return matching_files[0], "resolved", None
+
 
 
 def _normalize_import_entries(
@@ -524,13 +537,19 @@ def _resolve_export_chain(
         )
 
     if not matching_symbols:
+            # The export binding exists, but its underlying declaration
+        # is not currently represented in our SymbolIndex.
+        #
+        # Import resolution is still successful because the exported
+        # binding and its provider file are known.
         return (
             target_file,
             target_export,
             None,
-            "unresolved",
-            "export_declaration_not_found",
+            "resolved",
+            "declaration_not_indexed",
         )
+            
 
     return (
         target_file,

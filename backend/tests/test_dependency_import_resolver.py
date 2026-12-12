@@ -649,3 +649,73 @@ def test_import_through_barrel_preserves_both_file_paths():
     # Both files must be discoverable through the target index.
     assert resolution in result.find_to_file("src/models/index.js")
     assert resolution in result.find_to_file("src/models/user.js")
+
+
+
+
+def test_explicit_js_import_prefers_typescript_substitution():
+    importer = make_file(
+        "src/app.ts",
+        make_structure(
+            language="typescript",
+            imports=[
+                {
+                    "type": "named",
+                    "module": "./utils.js",
+                    "imports": [{"name": "format", "alias": None}],
+                }
+            ],
+        ),
+    )
+
+    js_provider = make_file(
+        "src/utils.js",
+        make_structure(
+            functions=[make_function("format")],
+            exports=[make_export("format")],
+        ),
+    )
+
+    ts_provider = make_file(
+        "src/utils.ts",
+        make_structure(
+            language="typescript",
+            functions=[make_function("format")],
+            exports=[make_export("format")],
+        ),
+    )
+
+    result = resolve(importer, js_provider, ts_provider)
+    resolution = result.resolutions[0]
+
+    assert resolution.status == "resolved"
+    assert resolution.module_file == "src/utils.ts"
+
+
+def test_explicit_js_import_resolves_to_js_when_ts_is_missing():
+    importer = make_file(
+        "src/app.js",
+        make_structure(
+            imports=[
+                {
+                    "type": "named",
+                    "module": "./utils.js",
+                    "imports": [{"name": "format", "alias": None}],
+                }
+            ],
+        ),
+    )
+
+    js_provider = make_file(
+        "src/utils.js",
+        make_structure(
+            functions=[make_function("format")],
+            exports=[make_export("format")],
+        ),
+    )
+
+    result = resolve(importer, js_provider)
+    resolution = result.resolutions[0]
+
+    assert resolution.status == "resolved"
+    assert resolution.module_file == "src/utils.js"
