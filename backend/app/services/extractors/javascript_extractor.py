@@ -79,75 +79,29 @@ def _node_name(node: Any, source: bytes) -> str | None:
     return _field_text(node, "name", source)
 
 
-def _qualified_name(node: Any, name: str, source: bytes) -> str:
-    parts = []
-    current = node.parent
-    while current is not None:
-        if current.type == "class_declaration":
-            parent_name = _node_name(current, source)
-            if parent_name:
-                parts.append(parent_name)
-        current = current.parent
-    parts.reverse()
-    parts.append(name)
-    return ".".join(parts)
+def _extract_decorators(node: Any, source: bytes) -> list[str]:
+    return [
+        get_node_text(child, source)
+        for child in _children(node)
+        if child.type == "decorator"
+    ]
 
 
-def _parameter_name(node: Any, source: bytes) -> str:
-    if node.type in {"object_pattern", "array_pattern"}:
-        return get_node_text(node, source)
-    return get_node_text(node, source)
-
-
-def _extract_parameters(parameter_list: Any, source: bytes) -> list[dict[str, Any]]:
-    parameters: list[dict[str, Any]] = []
-    if parameter_list is None:
-        return parameters
-
-    def add(node: Any) -> None:
-        if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
-            parameters.append({
-                "name": _parameter_name(node, source),
-                "kind": "positional",
-                "annotation": None,
-                "default": None,
-                "required": True,
-            })
-        elif node.type == "assignment_pattern":
-            left, right = _field(node, "left"), _field(node, "right")
-            if left is not None:
-                parameters.append({
-                    "name": _parameter_name(left, source),
-                    "kind": "destructured" if left.type in {"object_pattern", "array_pattern"} else "positional",
-                    "annotation": None,
-                    "default": get_node_text(right, source) if right is not None else None,
-                    "required": False,
-                })
-        elif node.type == "rest_pattern":
-            child = _children(node)
-            if child:
-                parameters.append({
-                    "name": _parameter_name(child[0], source),
-                    "kind": "variadic",
-                    "annotation": None,
-                    "default": None,
-                    "required": False,
-                })
-        elif node.type in {"object_pattern", "array_pattern"}:
-            parameters.append({
-                "name": _parameter_name(node, source),
-                "kind": "destructured",
-                "annotation": None,
-                "default": None,
-                "required": True,
-            })
-        else:
-            for child in _children(node):
-                add(child)
-
-    for child in _children(parameter_list):
-        add(child)
-    return parameters
+def _extract_binding_names(node: Any, source: bytes) -> list[str]:
+    if node is None:
+        return []
+    if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
+        return [get_node_text(node, source)]
+    if node.type == "pair_pattern":
+        return _extract_binding_names(_field(node, "value"), source)
+    if node.type in {"assignment_pattern", "object_assignment_pattern"}:
+        return _extract_binding_names(_field(node, "left"), source)
+    if node.type in {"object_pattern", "array_pattern", "rest_pattern"}:
+        names: list[str] = []
+        for child in _children(node):
+            names.extend(_extract_binding_names(child, source))
+        return names
+    return []
 
 
 FUNCTION_TYPES = {
@@ -160,45 +114,184 @@ FUNCTION_TYPES = {
 }
 
 
+def _object_owner_name(obj_node: Any, source: bytes) -> str | None:
+    parent = obj_node.parent
+    if parent is None:
+        return None
+    if parent.type == "variable_declarator":
+        return _field_text(parent, "name", source)
+    if parent.type == "assignment_expression":
+        return _field_text(parent, "left", source)
+    if parent.type == "pair":
+        return _field_text(parent, "key", source)
+    if parent.type == "field_definition":
+        return _field_text(parent, "property", source)
+    if parent.type == "export_statement":
+        return "default"
+    return None
+
+
 def _function_name(node: Any, source: bytes) -> str | None:
     name = _node_name(node, source)
     if name:
         return name
     parent = node.parent
-    if parent is not None and parent.type in {"variable_declarator", "assignment_expression"}:
+    if parent is None:
+        return None
+    if parent.type in {"variable_declarator", "assignment_expression"}:
         left = _field(parent, "name") or _field(parent, "left")
         if left is not None:
             return get_node_text(left, source)
+    if parent.type == "pair":
+        return _field_text(parent, "key", source)
     return None
+
+
+def _qualified_name(node: Any, name: str, source: bytes) -> str:
+    parts = []
+    current = node.parent
+    while current is not None:
+        if current.type in {"class_declaration", "class"}:
+            parent_name = _node_name(current, source)
+            if not parent_name and current.parent is not None and current.parent.type == "variable_declarator":
+                parent_name = _field_text(current.parent, "name", source)
+            if parent_name:
+                parts.append(parent_name)
+        elif current.type in FUNCTION_TYPES:
+            parent_name = _function_name(current, source)
+            if parent_name:
+                parts.append(parent_name)
+        elif current.type == "field_definition":
+            prop_name = _field_text(current, "property", source)
+            if prop_name:
+                parts.append(prop_name)
+        elif current.type == "object":
+            owner_name = _object_owner_name(current, source)
+            if owner_name:
+                parts.append(owner_name)
+        current = current.parent
+    parts.reverse()
+    parts.append(name)
+    return ".".join(parts)
+
+
+def _extract_parameters(parameter_list: Any, source: bytes) -> list[dict[str, Any]]:
+    parameters: list[dict[str, Any]] = []
+    if parameter_list is None:
+        return parameters
+
+    def add(node: Any) -> None:
+        if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
+            parameters.append({
+                "name": get_node_text(node, source),
+                "kind": "positional",
+                "annotation": None,
+                "default": None,
+                "required": True,
+            })
+        elif node.type == "assignment_pattern":
+            left, right = _field(node, "left"), _field(node, "right")
+            if left is not None:
+                parameters.append({
+                    "name": get_node_text(left, source),
+                    "kind": "destructured" if left.type in {"object_pattern", "array_pattern"} else "positional",
+                    "annotation": None,
+                    "default": get_node_text(right, source) if right is not None else None,
+                    "required": False,
+                })
+        elif node.type == "rest_pattern":
+            child = _children(node)
+            if child:
+                parameters.append({
+                    "name": get_node_text(child[0], source),
+                    "kind": "rest",
+                    "annotation": None,
+                    "default": None,
+                    "required": False,
+                })
+        elif node.type in {"object_pattern", "array_pattern"}:
+            parameters.append({
+                "name": get_node_text(node, source),
+                "kind": "destructured",
+                "annotation": None,
+                "default": None,
+                "required": True,
+            })
+        else:
+            for child in _children(node):
+                add(child)
+
+    if parameter_list.type == "identifier":
+        add(parameter_list)
+        return parameters
+
+    for child in _children(parameter_list):
+        add(child)
+    return parameters
+
+
+def _is_async(node: Any) -> bool:
+    return any(not c.is_named and c.type == "async" for c in node.children)
+
+
+def _is_static(node: Any, source: bytes) -> bool:
+    return any(not c.is_named and get_node_text(c, source) == "static" for c in node.children)
+
+
+def _is_generator_method(node: Any, source: bytes) -> bool:
+    return any(not c.is_named and c.type == "*" for c in node.children) or (
+        "*" in get_node_text(node, source).split("(", 1)[0]
+    )
 
 
 def _extract_functions(root: Any, source: bytes) -> list[dict[str, Any]]:
     result = []
     for node in _walk(root):
-        if node.type not in FUNCTION_TYPES or node.type == "method_definition":
+        if node.type not in FUNCTION_TYPES:
             continue
+
+        parent = node.parent
+        # Class methods and class field functions belong under ClassInfo.methods
+        if node.type == "method_definition" and (parent is None or parent.type != "object"):
+            continue
+        if parent is not None and parent.type == "field_definition":
+            continue
+
         name = _function_name(node, source)
         if not name:
             continue
+
+        is_object_method = (
+            (node.type == "method_definition" and parent is not None and parent.type == "object")
+            or (parent is not None and parent.type == "pair" and parent.parent is not None and parent.parent.type == "object")
+        )
         params = _field(node, "parameters") or _field(node, "parameter")
         body = _field(node, "body")
+        metadata: dict[str, Any] = {
+            "language": "javascript",
+            "is_generator": (
+                _is_generator_method(node, source)
+                if node.type == "method_definition"
+                else "generator" in node.type
+            ),
+            "is_arrow_function": node.type == "arrow_function",
+            "is_declaration": node.type in {"function_declaration", "generator_function_declaration"},
+            "is_definition": body is not None,
+        }
+        if is_object_method:
+            metadata["member_kind"] = "object_method"
+
         result.append({
             "name": name,
             "qualified_name": _qualified_name(node, name, source),
             "parameters": _extract_parameters(params, source),
-            "type": None,
-            "is_async": any(not c.is_named and c.type == "async" for c in node.children),
+            "type": "object_method" if is_object_method else None,
+            "is_async": _is_async(node),
             "decorators": [],
             **_position(node),
             "nested_functions": [],
             "local_classes": [],
-            "metadata": {
-                "language": "javascript",
-                "is_generator": "generator" in node.type,
-                "is_arrow_function": node.type == "arrow_function",
-                "is_declaration": node.type in {"function_declaration", "generator_function_declaration"},
-                "is_definition": body is not None,
-            },
+            "metadata": metadata,
         })
     return result
 
@@ -225,28 +318,53 @@ def _extract_classes(root: Any, source: bytes) -> list[dict[str, Any]]:
 
         methods = []
         for member in _children(body):
-            if member.type != "method_definition":
-                continue
-            method_name = _node_name(member, source)
-            if not method_name:
-                continue
-            methods.append({
-                "name": method_name,
-                "qualified_name": f"{qualified}.{method_name}",
-                "parameters": _extract_parameters(_field(member, "parameters"), source),
-                "type": "constructor" if method_name == "constructor" else "method",
-                "is_async": any(not c.is_named and c.type == "async" for c in member.children),
-                "decorators": [],
-                **_position(member),
-                "nested_functions": [],
-                "local_classes": [],
-                "metadata": {
-                    "language": "javascript",
-                    "member_kind": "method",
-                    "is_static": any(not c.is_named and get_node_text(c, source) == "static" for c in member.children),
-                    "is_generator": "*" in get_node_text(member, source).split("(", 1)[0],
-                },
-            })
+            if member.type == "method_definition":
+                method_name = _node_name(member, source)
+                if not method_name:
+                    continue
+                methods.append({
+                    "name": method_name,
+                    "qualified_name": f"{qualified}.{method_name}",
+                    "parameters": _extract_parameters(_field(member, "parameters"), source),
+                    "type": "constructor" if method_name == "constructor" else "method",
+                    "is_async": _is_async(member),
+                    "decorators": _extract_decorators(member, source),
+                    **_position(member),
+                    "nested_functions": [],
+                    "local_classes": [],
+                    "metadata": {
+                        "language": "javascript",
+                        "member_kind": "method",
+                        "is_static": _is_static(member, source),
+                        "is_generator": _is_generator_method(member, source),
+                    },
+                })
+            elif member.type == "field_definition":
+                value = _field(member, "value")
+                if value is None or value.type not in {"arrow_function", "function_expression", "generator_function"}:
+                    continue
+                prop_name = _field_text(member, "property", source)
+                if not prop_name:
+                    continue
+                params = _field(value, "parameters") or _field(value, "parameter")
+                methods.append({
+                    "name": prop_name,
+                    "qualified_name": f"{qualified}.{prop_name}",
+                    "parameters": _extract_parameters(params, source),
+                    "type": "method",
+                    "is_async": _is_async(value),
+                    "decorators": _extract_decorators(member, source),
+                    **_position(member),
+                    "nested_functions": [],
+                    "local_classes": [],
+                    "metadata": {
+                        "language": "javascript",
+                        "member_kind": "field_function",
+                        "is_static": _is_static(member, source),
+                        "is_arrow_function": value.type == "arrow_function",
+                        "is_generator": "generator" in value.type,
+                    },
+                })
 
         classes.append({
             "name": name,
@@ -255,7 +373,7 @@ def _extract_classes(root: Any, source: bytes) -> list[dict[str, Any]]:
             "methods": methods,
             "nested_classes": [],
             **_position(node),
-            "decorators": [],
+            "decorators": _extract_decorators(node, source),
             "metadata": {"language": "javascript", "kind": "class"},
         })
     return classes
@@ -329,11 +447,15 @@ def _extract_declaration_export_names(declaration: Any, source: bytes) -> list[d
     if declaration.type in {"lexical_declaration", "variable_declaration"}:
         result = []
         for child in _children(declaration):
-            if child.type == "variable_declarator":
-                name_node = _field(child, "name")
-                if name_node is not None:
-                    name = get_node_text(name_node, source)
-                    result.append({"name": name, "alias": name, "kind": "variable", "is_type_only": False})
+            if child.type != "variable_declarator":
+                continue
+            for name in _extract_binding_names(_field(child, "name"), source):
+                result.append({
+                    "name": name,
+                    "alias": name,
+                    "kind": "variable",
+                    "is_type_only": False,
+                })
         return result
     return []
 
@@ -341,92 +463,89 @@ def _extract_declaration_export_names(declaration: Any, source: bytes) -> list[d
 def _extract_imports_and_exports(root: Any, source: bytes):
     imports, exports = [], []
     for node in _walk(root):
-        statement = get_node_text(node, source)
-        stripped = statement.lstrip()
-
         if node.type == "import_statement":
+            statement = get_node_text(node, source)
             module = _module_path(_field(node, "source"), source)
             clause = _first_child(node, {"import_clause"})
             imports.append({
                 "type": "import",
-                "module": module,
-                "names": _extract_import_names(clause, source),
+                "name": None,
                 "alias": None,
+                "module": module,
+                "imports": _extract_import_names(clause, source),
                 "is_relative": bool(module and module.startswith(".")),
                 "is_type_only": False,
                 "start_line": node.start_point.row + 1,
                 "end_line": node.end_point.row + 1,
-                "source_range": _source_range(node),
-                "metadata": {"language": "javascript", "statement": statement},
+                "metadata": {
+                    "language": "javascript",
+                    "statement": statement,
+                    "source_range": _source_range(node),
+                },
             })
 
         elif node.type == "export_statement":
+            statement = get_node_text(node, source)
+            stripped = statement.lstrip()
             declaration = _field(node, "declaration")
             clause = _first_child(node, {"export_clause"})
+            namespace_export = _first_child(node, {"namespace_export"})
             module = _module_path(_field(node, "source"), source)
             normalized_statement = " ".join(stripped.split())
             is_default = normalized_statement.startswith("export default")
 
-            names = (
-                _extract_export_specifiers(clause, source)
-                if clause is not None
-                else _extract_declaration_export_names(declaration, source)
-            )
-            if not names and stripped.startswith("export *"):
-                names = [{"name": "*", "alias": None, "kind": "namespace", "is_type_only": False}]
+            if clause is not None:
+                symbols = _extract_export_specifiers(clause, source)
+            elif namespace_export is not None:
+                ids = [n for n in _children(namespace_export) if n.type == "identifier"]
+                symbols = [{
+                    "name": "*",
+                    "alias": get_node_text(ids[-1], source) if ids else None,
+                    "kind": "namespace",
+                    "is_type_only": False,
+                }]
+            else:
+                symbols = _extract_declaration_export_names(declaration, source)
+
+            if not symbols and stripped.startswith("export *"):
+                symbols = [{"name": "*", "alias": None, "kind": "namespace", "is_type_only": False}]
 
             if is_default:
-                if names:
-                    names[0]["alias"] = "default"
-                    names[0]["is_default"] = True
+                if symbols:
+                    symbols[0]["alias"] = "default"
                 else:
-                    # Handles: export default User
-                    named_children = [
-                        child for child in _children(node)
-                        if child.type not in {
-                            "export_clause",
-                            "comment",
-                        }
-                    ]
+                    local_name = next(
+                        (
+                            get_node_text(child, source)
+                            for child in _children(node)
+                            if child.type == "identifier"
+                        ),
+                        None,
+                    )
+                    symbols = [{
+                        "name": local_name or "default",
+                        "alias": "default",
+                        "kind": "default",
+                        "is_type_only": False,
+                    }]
 
-                    local_name = None
-
-                    for child in named_children:
-                        if child.type == "identifier":
-                            local_name = get_node_text(child, source)
-                            break
-
-                    if local_name:
-                        names = [{
-                            "name": local_name,
-                            "alias": "default",
-                            "kind": "default",
-                            "is_type_only": False,
-                            "is_default": True,
-                        }]
-                    else:
-                        names = [{
-                            "name": "default",
-                            "alias": "default",
-                            "kind": "default",
-                            "is_type_only": False,
-                            "is_default": True,
-                        }]
-            
-
-            exports.append({
-                "name": (names[0].get("alias") or names[0]["name"]) if names else None,
-                "type": "export",
-                "names": names,
-                "module": module,
-                "is_default": is_default,
-                "is_reexport": module is not None,
-                "is_type_only": False,
-                "start_line": node.start_point.row + 1,
-                "end_line": node.end_point.row + 1,
-                "source_range": _source_range(node),
-                "metadata": {"language": "javascript", "statement": statement},
-            })
+            for sym in symbols:
+                exports.append({
+                    "name": sym["name"],
+                    "kind": sym["kind"],
+                    "alias": sym["alias"],
+                    "module": module,
+                    "is_default": is_default,
+                    "is_reexport": module is not None,
+                    "is_type_only": sym.get("is_type_only", False),
+                    "start_line": node.start_point.row + 1,
+                    "end_line": node.end_point.row + 1,
+                    "metadata": {
+                        "language": "javascript",
+                        "statement": statement,
+                        "source_range": _source_range(node),
+                    },
+                })
     return imports, exports
 
 
@@ -437,6 +556,10 @@ def _enclosing_caller(node: Any, source: bytes) -> str | None:
             name = _function_name(current, source)
             if name:
                 return _qualified_name(current, name, source)
+        elif current.type == "field_definition":
+            prop_name = _field_text(current, "property", source)
+            if prop_name:
+                return _qualified_name(current, prop_name, source)
         current = current.parent
     return None
 
@@ -444,20 +567,22 @@ def _enclosing_caller(node: Any, source: bytes) -> str | None:
 def _extract_calls(root: Any, source: bytes) -> list[dict[str, Any]]:
     calls = []
     for node in _walk(root):
-        if node.type != "call_expression":
+        if node.type not in {"call_expression", "new_expression"}:
             continue
-        function_node = _field(node, "function")
-        if function_node is None:
+        is_new = node.type == "new_expression"
+        callee_node = _field(node, "constructor") if is_new else _field(node, "function")
+        if callee_node is None:
             continue
-        function_name = get_node_text(function_node, source)
-        object_name, call_type = None, "direct"
-        if function_node.type == "member_expression":
-            object_node = _field(function_node, "object")
-            property_node = _field(function_node, "property")
+        function_name = get_node_text(callee_node, source)
+        object_name = None
+        call_type = "constructor" if is_new else "direct"
+        if callee_node.type == "member_expression":
+            object_node = _field(callee_node, "object")
+            property_node = _field(callee_node, "property")
             object_name = get_node_text(object_node, source) if object_node is not None else None
             if property_node is not None:
                 function_name = get_node_text(property_node, source)
-            call_type = "method"
+            call_type = "constructor" if is_new else "method"
         calls.append({
             "function": function_name,
             "object": object_name,
@@ -485,15 +610,15 @@ def parse_javascript_source(
     for node in _walk_all(root):
         if node.type == "ERROR" or node.is_missing:
             syntax_errors.append({
-                "message": f"Missing syntax element: {node.type}" if node.is_missing else "Syntax error",
-                "source_range": _source_range(node),
+                "type": "missing" if node.is_missing else "error",
                 "node_type": node.type,
+                **_position(node),
             })
     if root.has_error and not syntax_errors:
         syntax_errors.append({
-            "message": "JavaScript syntax error detected",
-            "source_range": _source_range(root),
+            "type": "error",
             "node_type": "ERROR",
+            **_position(root),
         })
 
     imports, exports = _extract_imports_and_exports(root, source)

@@ -1,7 +1,4 @@
-
 from pathlib import Path
-
-
 
 from app.services.extractors.python_extractor import (
     create_parser,
@@ -211,6 +208,7 @@ def test_import_edge_cases():
     )
 
 
+
 def test_relative_imports():
     source = """
 from . import helper
@@ -227,6 +225,7 @@ from ...core.database import Database
         "type": "from",
         "module": ".",
         "imports": [{"name": "helper", "alias": None}],
+        "is_relative": True,
         "start_line": 2,
         "end_line": 2,
     }
@@ -235,6 +234,7 @@ from ...core.database import Database
         "type": "from",
         "module": "..utils",
         "imports": [{"name": "validator", "alias": None}],
+        "is_relative": True,
         "start_line": 3,
         "end_line": 3,
     }
@@ -243,9 +243,11 @@ from ...core.database import Database
         "type": "from",
         "module": "...core.database",
         "imports": [{"name": "Database", "alias": None}],
+        "is_relative": True,
         "start_line": 4,
         "end_line": 4,
     }
+
 
 
 # ---------------------------------------------------------

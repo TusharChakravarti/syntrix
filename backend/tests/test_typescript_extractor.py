@@ -89,6 +89,7 @@ enum Status {
     assert len(enum["metadata"]["members"]) == 2
 
 
+
 def test_extracts_imports_and_exports():
     result = parse_typescript_source("""
 import { User as AppUser } from "./models";
@@ -98,11 +99,32 @@ export interface User {
 }
 """)
 
-    assert result["imports"][0]["module"] == "./models"
-    assert result["imports"][0]["names"][0]["alias"] == "AppUser"
-    assert result["imports"][0]["names"][0]["name"] == "User"
+    assert len(result["imports"]) == 1
 
-    assert result["exports"][0]["name"] == "User"
+    import_info = result["imports"][0]
+
+    assert import_info["module"] == "./models"
+    assert import_info["is_relative"] is True
+    assert len(import_info["imports"]) == 1
+
+    imported_symbol = import_info["imports"][0]
+
+    assert imported_symbol["name"] == "User"
+    assert imported_symbol["alias"] == "AppUser"
+    assert imported_symbol["kind"] == "named"
+    assert imported_symbol["is_type_only"] is False
+
+    assert len(result["exports"]) == 1
+
+    exported_symbol = result["exports"][0]
+
+    assert exported_symbol["name"] == "User"
+    assert exported_symbol["kind"] == "interface"
+    assert exported_symbol["alias"] == "User"
+    assert exported_symbol["is_type_only"] is True
+    assert exported_symbol["is_default"] is False
+    assert exported_symbol["is_reexport"] is False
+
 
 
 def test_extracts_function_calls():

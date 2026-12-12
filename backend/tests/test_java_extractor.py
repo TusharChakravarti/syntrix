@@ -70,15 +70,27 @@ def test_package_is_extracted(extracted):
     assert extracted["metadata"]["package"] == "com.example"
 
 
+
 def test_imports_are_extracted(extracted):
     imports = extracted["imports"]
 
     assert len(imports) == 2
-    assert any("java.util.List" in item["module"] for item in imports)
-    assert any(
-        "java.util.Collections.emptyList" in item["module"]
-        for item in imports
+
+    list_import = next(
+        item for item in imports
+        if item["name"] == "List"
     )
+
+    assert list_import["module"] == "java.util"
+    assert list_import["metadata"]["is_static"] is False
+
+    static_import = next(
+        item for item in imports
+        if item["name"] == "emptyList"
+    )
+
+    assert static_import["module"] == "java.util.Collections"
+    assert static_import["metadata"]["is_static"] is True
 
 
 def test_class_and_nested_class_names(extracted):

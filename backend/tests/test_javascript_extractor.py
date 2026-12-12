@@ -187,10 +187,6 @@ def test_normalized_output_matches_shared_schema():
 
 
 def test_exported_function_has_correct_symbol_name():
-    from app.services.extractors.javascript_extractor import (
-        parse_javascript_source,
-    )
-
     result = parse_javascript_source(
         """
         export function signup(req, res) {
@@ -204,15 +200,13 @@ def test_exported_function_has_correct_symbol_name():
     export = result["exports"][0]
 
     assert export["name"] == "signup"
-    assert export["names"][0]["name"] == "signup"
-    assert export["names"][0]["kind"] == "function"
+    assert export["kind"] == "function"
+    assert export["alias"] == "signup"
+    assert export["is_default"] is False
+    assert export["is_reexport"] is False
 
 
 def test_exported_variable_and_aliased_export():
-    from app.services.extractors.javascript_extractor import (
-        parse_javascript_source,
-    )
-
     result = parse_javascript_source(
         """
         const signup = () => true;
@@ -224,31 +218,26 @@ def test_exported_variable_and_aliased_export():
 
     exports = result["exports"]
 
-    assert len(exports) == 1
+    assert len(exports) == 2
 
-    names = exports[0]["names"]
+    signup = next(
+        item for item in exports
+        if item["name"] == "signup"
+    )
 
-    assert names == [
-        {
-            "name": "signup",
-            "alias": "signup",
-            "kind": "named",
-            "is_type_only": False,
-        },
-        {
-            "name": "logout",
-            "alias": "signOut",
-            "kind": "named",
-            "is_type_only": False,
-        },
-    ]
+    signout = next(
+        item for item in exports
+        if item["name"] == "logout"
+    )
+
+    assert signup["alias"] == "signup"
+    assert signup["kind"] == "named"
+
+    assert signout["alias"] == "signOut"
+    assert signout["kind"] == "named"
 
 
 def test_default_export_with_multiple_spaces():
-    from app.services.extractors.javascript_extractor import (
-        parse_javascript_source,
-    )
-
     result = parse_javascript_source(
         """
         const User = {};
@@ -260,7 +249,53 @@ def test_default_export_with_multiple_spaces():
 
     export = result["exports"][0]
 
-    assert export["name"] == "default"
-    assert export["names"][0]["name"] == "User"
-    assert export["names"][0]["alias"] == "default"
-    assert export["names"][0]["is_default"] is True
+    assert export["name"] == "User"
+    assert export["alias"] == "default"
+    assert export["is_default"] is True
+    assert export["kind"] == "default"
+
+
+
+
+
+def test_exported_variable_and_aliased_export():
+    result = parse_javascript_source(
+        """
+        const signup = () => true;
+        const logout = () => false;
+
+        export { signup, logout as signOut };
+        """
+    )
+
+    exports = result["exports"]
+
+    assert len(exports) == 2
+
+    signup = next(item for item in exports if item["name"] == "signup")
+    logout = next(item for item in exports if item["name"] == "logout")
+
+    assert signup["alias"] == "signup"
+    assert signup["kind"] == "named"
+
+    assert logout["alias"] == "signOut"
+    assert logout["kind"] == "named"
+
+
+
+def test_default_export_with_multiple_spaces():
+    result = parse_javascript_source(
+        """
+        const User = {};
+        export  default User;
+        """
+    )
+
+    assert len(result["exports"]) == 1
+
+    export = result["exports"][0]
+
+    assert export["name"] == "User"
+    assert export["alias"] == "default"
+    assert export["is_default"] is True
+    assert export["kind"] == "default"

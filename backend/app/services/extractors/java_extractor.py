@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from typing import Any
@@ -25,11 +24,9 @@ def _walk(node: Any):
         yield from _walk(child)
 
 
-
 def _walk_all(node: Any):
     """Traverse every CST child, including anonymous and missing nodes."""
     yield node
-
     for child in node.children:
         yield from _walk_all(child)
 
@@ -59,42 +56,23 @@ def _source_range(node: Any) -> dict[str, int]:
     }
 
 
-def _field_or_descendant(node: Any, field: str):
-    result = node.child_by_field_name(field)
-    if result is not None:
-        return result
-
-    for child in node.named_children:
-        result = _field_or_descendant(child, field)
-        if result is not None:
-            return result
-
-    return None
-
-
 def _node_name(node: Any, source_bytes: bytes) -> str | None:
     name_node = node.child_by_field_name("name")
-
     if name_node is None:
         return None
-
     return get_node_text(name_node, source_bytes)
+
 
 def _package_name(root: Any, source_bytes: bytes) -> str:
     package = _first_child(root, {"package_declaration"})
-
     if package is None:
         return ""
 
-    # Java grammar stores the package name as a scoped_identifier,
-    # rather than a field named "name".
     for child in package.named_children:
         if child.type in {"identifier", "scoped_identifier"}:
             return get_node_text(child, source_bytes)
 
     return ""
-
-
 
 
 CLASS_TYPES = {
@@ -106,10 +84,7 @@ CLASS_TYPES = {
 }
 
 
-def _enclosing_class_names(
-    node: Any,
-    source_bytes: bytes,
-) -> list[str]:
+def _enclosing_class_names(node: Any, source_bytes: bytes) -> list[str]:
     ancestors = []
     current = node.parent
 
@@ -118,7 +93,6 @@ def _enclosing_class_names(
             name = _node_name(current, source_bytes)
             if name:
                 ancestors.append(name)
-
         current = current.parent
 
     return list(reversed(ancestors))
@@ -131,15 +105,11 @@ def _qualified_name(
     source_bytes: bytes,
 ) -> str:
     parts = []
-
     if package:
         parts.append(package)
-
     parts.extend(_enclosing_class_names(node, source_bytes))
     parts.append(name)
-
     return ".".join(parts)
-
 
 
 def _annotations_and_modifiers(
@@ -147,7 +117,6 @@ def _annotations_and_modifiers(
     source_bytes: bytes,
 ) -> tuple[list[str], list[str]]:
     modifiers_node = _first_child(node, {"modifiers"})
-
     if modifiers_node is None:
         return [], []
 
@@ -156,14 +125,12 @@ def _annotations_and_modifiers(
 
     for child in modifiers_node.children:
         value = get_node_text(child, source_bytes)
-
         if child.type in {"annotation", "marker_annotation"}:
             annotations.append(value)
         elif not child.is_named and value.strip():
             modifiers.append(value.strip())
 
     return annotations, modifiers
-
 
 
 def _extract_parameters(
@@ -173,84 +140,87 @@ def _extract_parameters(
     if parameter_list is None:
         return []
 
-    parameters = []
-
-    parameter_types = {
-        "formal_parameter",
-        "spread_parameter",
-        "receiver_parameter",
-    }
+    parameters: list[dict[str, Any]] = []
 
     for child in parameter_list.named_children:
-        if child.type not in parameter_types:
-            continue
+        if child.type == "formal_parameter":
+            name_node = child.child_by_field_name("name")
+            type_node = child.child_by_field_name("type")
+            name = get_node_text(name_node, source_bytes) if name_node is not None else None
+            if not name:
+                continue
+            parameters.append({
+                "name": name,
+                "kind": "positional",
+                "annotation": get_node_text(type_node, source_bytes) if type_node is not None else None,
+                "default": None,
+                "required": True,
+            })
 
-        name_node = child.child_by_field_name("name")
-        type_node = child.child_by_field_name("type")
+        elif child.type == "spread_parameter":
+            declarator = _first_child(child, {"variable_declarator"})
+            name_node = declarator.child_by_field_name("name") if declarator is not None else None
+            if name_node is None:
+                name_node = child.child_by_field_name("name")
+            type_node = child.child_by_field_name("type")
+            if type_node is None:
+                type_node = next(
+                    (
+                        c for c in child.named_children
+                        if c.type not in {"modifiers", "variable_declarator", "annotation", "marker_annotation"}
+                    ),
+                    None,
+                )
+            name = get_node_text(name_node, source_bytes) if name_node is not None else None
+            if not name:
+                continue
+            parameters.append({
+                "name": name,
+                "kind": "rest",
+                "annotation": get_node_text(type_node, source_bytes) if type_node is not None else None,
+                "default": None,
+                "required": False,
+            })
 
-        # Receiver parameters can have a different CST shape.
-        if name_node is None:
-            name_node = _field_or_descendant(child, "name")
-
-        if type_node is None:
-            type_node = _field_or_descendant(child, "type")
-
-        parameters.append({
-            "name": (
-                get_node_text(name_node, source_bytes)
-                if name_node else None
-            ),
-            "kind": (
-                "variadic"
-                if child.type == "spread_parameter"
-                else "positional"
-            ),
-            "annotation": (
-                get_node_text(type_node, source_bytes)
-                if type_node else None
-            ),
-            "default": None,
-            "required": True,
-        })
+        elif child.type == "receiver_parameter":
+            type_node = next(
+                (
+                    c for c in child.named_children
+                    if c.type not in {"modifiers", "this", "annotation", "marker_annotation"}
+                ),
+                None,
+            )
+            parameters.append({
+                "name": "this",
+                "kind": "receiver",
+                "annotation": get_node_text(type_node, source_bytes) if type_node is not None else None,
+                "default": None,
+                "required": False,
+            })
 
     return parameters
 
 
 def _extract_method(
     node: Any,
-    package: str,
+    qualified_class: str,
     source_bytes: bytes,
-    class_name: str,
 ) -> dict[str, Any] | None:
     name = _node_name(node, source_bytes)
-
     if not name:
         return None
 
     parameters_node = node.child_by_field_name("parameters")
     body = node.child_by_field_name("body")
     return_type = node.child_by_field_name("type")
-    annotations, modifiers = _annotations_and_modifiers(
-        node, source_bytes
-    )
-
-    qualified_class = _qualified_name(
-        node.parent.parent,
-        class_name,
-        package,
-        source_bytes,
-    )
+    type_params = node.child_by_field_name("type_parameters")
+    annotations, modifiers = _annotations_and_modifiers(node, source_bytes)
 
     return {
         "name": name,
         "qualified_name": f"{qualified_class}.{name}",
-        "parameters": _extract_parameters(
-            parameters_node, source_bytes
-        ),
-        "type": (
-            get_node_text(return_type, source_bytes)
-            if return_type else None
-        ),
+        "parameters": _extract_parameters(parameters_node, source_bytes),
+        "type": "method",
         "is_async": False,
         "decorators": annotations,
         **_position_fields(node),
@@ -259,53 +229,38 @@ def _extract_method(
         "metadata": {
             "language": "java",
             "member_kind": "method",
+            "return_type": get_node_text(return_type, source_bytes) if return_type else None,
             "modifiers": modifiers,
             "annotations": annotations,
             "is_declaration": body is None,
             "is_definition": body is not None,
-            "type_parameters": (
-                get_node_text(
-                    node.child_by_field_name("type_parameters"),
-                    source_bytes,
-                )
-                if node.child_by_field_name("type_parameters")
-                else None
-            ),
+            "type_parameters": get_node_text(type_params, source_bytes) if type_params else None,
         },
     }
 
 
 def _extract_constructor(
     node: Any,
-    package: str,
-    source_bytes: bytes,
+    qualified_class: str,
     class_name: str,
+    source_bytes: bytes,
 ) -> dict[str, Any] | None:
     name = _node_name(node, source_bytes)
-
+    if not name and node.type == "compact_constructor_declaration":
+        ident = _first_child(node, {"identifier"})
+        name = get_node_text(ident, source_bytes) if ident is not None else class_name
     if not name:
         return None
 
     parameters_node = node.child_by_field_name("parameters")
     body = node.child_by_field_name("body")
-    annotations, modifiers = _annotations_and_modifiers(
-        node, source_bytes
-    )
-
-    qualified_class = _qualified_name(
-        node.parent.parent,
-        class_name,
-        package,
-        source_bytes,
-    )
+    annotations, modifiers = _annotations_and_modifiers(node, source_bytes)
 
     return {
         "name": name,
         "qualified_name": f"{qualified_class}.{name}",
-        "parameters": _extract_parameters(
-            parameters_node, source_bytes
-        ),
-        "type": None,
+        "parameters": _extract_parameters(parameters_node, source_bytes),
+        "type": "constructor",
         "is_async": False,
         "decorators": annotations,
         **_position_fields(node),
@@ -314,12 +269,51 @@ def _extract_constructor(
         "metadata": {
             "language": "java",
             "member_kind": "constructor",
+            "is_compact": node.type == "compact_constructor_declaration",
             "modifiers": modifiers,
             "annotations": annotations,
             "is_declaration": body is None,
             "is_definition": body is not None,
         },
     }
+
+
+def _extract_bases(node: Any, source_bytes: bytes) -> list[str]:
+    bases: list[str] = []
+
+    superclass = node.child_by_field_name("superclass")
+    if superclass is not None:
+        for child in superclass.named_children:
+            bases.append(get_node_text(child, source_bytes))
+
+    for field_name in ("interfaces", "permits"):
+        clause = node.child_by_field_name(field_name)
+        if clause is not None:
+            for child in clause.named_children:
+                if child.type == "type_list":
+                    bases.extend(get_node_text(t, source_bytes) for t in child.named_children)
+                else:
+                    bases.append(get_node_text(child, source_bytes))
+
+    extends_interfaces = _first_child(node, {"extends_interfaces"})
+    if extends_interfaces is not None:
+        for child in extends_interfaces.named_children:
+            if child.type == "type_list":
+                bases.extend(get_node_text(t, source_bytes) for t in child.named_children)
+            else:
+                bases.append(get_node_text(child, source_bytes))
+
+    return bases
+
+
+def _iter_body_members(body: Any):
+    if body is None:
+        return
+    for member in body.named_children:
+        if member.type == "enum_body_declarations":
+            yield from member.named_children
+        else:
+            yield member
 
 
 def _extract_classes(
@@ -337,48 +331,43 @@ def _extract_classes(
         if not name:
             continue
 
-        qualified = _qualified_name(
-            node, name, package, source_bytes
-        )
-
-        annotations, modifiers = _annotations_and_modifiers(
-            node, source_bytes
-        )
-
-        bases = []
-
-        superclass = node.child_by_field_name("superclass")
-        if superclass is not None:
-            bases.append(get_node_text(superclass, source_bytes))
-
-        interfaces = node.child_by_field_name("interfaces")
-        if interfaces is not None:
-            for child in interfaces.named_children:
-                bases.append(get_node_text(child, source_bytes))
+        qualified = _qualified_name(node, name, package, source_bytes)
+        annotations, modifiers = _annotations_and_modifiers(node, source_bytes)
+        bases = _extract_bases(node, source_bytes)
 
         methods = []
         body = node.child_by_field_name("body")
 
-        if body is not None:
-            for member in body.named_children:
-                if member.type == "method_declaration":
-                    method = _extract_method(
-                        member, package, source_bytes, name
-                    )
-                    if method:
-                        methods.append(method)
-
-                elif member.type in {
-                    "constructor_declaration",
-                    "compact_constructor_declaration",
-                }:
-                    constructor = _extract_constructor(
-                        member, package, source_bytes, name
-                    )
-                    if constructor:
-                        methods.append(constructor)
+        for member in _iter_body_members(body):
+            if member.type == "method_declaration":
+                method = _extract_method(member, qualified, source_bytes)
+                if method:
+                    methods.append(method)
+            elif member.type in {
+                "constructor_declaration",
+                "compact_constructor_declaration",
+            }:
+                constructor = _extract_constructor(member, qualified, name, source_bytes)
+                if constructor:
+                    methods.append(constructor)
 
         type_parameters = node.child_by_field_name("type_parameters")
+        metadata: dict[str, Any] = {
+            "language": "java",
+            "kind": node.type.removesuffix("_declaration"),
+            "modifiers": modifiers,
+            "annotations": annotations,
+            "type_parameters": (
+                get_node_text(type_parameters, source_bytes)
+                if type_parameters else None
+            ),
+        }
+        if node.type == "record_declaration":
+            record_params = _extract_parameters(node.child_by_field_name("parameters"), source_bytes)
+            metadata["record_components"] = [
+                {"name": p["name"], "type": p["annotation"]}
+                for p in record_params
+            ]
 
         classes.append({
             "name": name,
@@ -388,16 +377,7 @@ def _extract_classes(
             "nested_classes": [],
             **_position_fields(node),
             "decorators": annotations,
-            "metadata": {
-                "language": "java",
-                "kind": node.type.removesuffix("_declaration"),
-                "modifiers": modifiers,
-                "annotations": annotations,
-                "type_parameters": (
-                    get_node_text(type_parameters, source_bytes)
-                    if type_parameters else None
-                ),
-            },
+            "metadata": metadata,
         })
 
     return classes
@@ -413,19 +393,46 @@ def _extract_imports(
         if node.type != "import_declaration":
             continue
 
+        statement = get_node_text(node, source_bytes).strip()
+        is_static = any(not c.is_named and c.type == "static" for c in node.children)
+        is_wildcard = (
+            any(c.type in {"asterisk", "*"} for c in node.children)
+            or statement.rstrip().removesuffix(";").endswith(".*")
+        )
+
+        target_node = _first_child(node, {"scoped_identifier", "identifier"})
+        target = get_node_text(target_node, source_bytes) if target_node is not None else None
+
+        if target:
+            if is_wildcard:
+                module = target
+                imported_name = "*"
+            elif "." in target:
+                module, imported_name = target.rsplit(".", 1)
+            else:
+                module, imported_name = None, target
+        else:
+            module, imported_name = None, None
+
         imports.append({
             "type": "import",
-            "module": get_node_text(node, source_bytes),
-            "names": [],
+            "name": imported_name,
             "alias": None,
+            "module": module,
+            "imports": (
+                [{"name": imported_name, "alias": None, "kind": "wildcard" if is_wildcard else "named"}]
+                if imported_name else []
+            ),
             "is_relative": False,
+            "is_type_only": False,
             "start_line": node.start_point.row + 1,
             "end_line": node.end_point.row + 1,
-            "source_range": _source_range(node),
             "metadata": {
                 "language": "java",
-                "is_static": "static" in get_node_text(node, source_bytes),
-                "is_wildcard": "*" in get_node_text(node, source_bytes),
+                "statement": statement,
+                "source_range": _source_range(node),
+                "is_static": is_static,
+                "is_wildcard": is_wildcard,
             },
         })
 
@@ -444,19 +451,14 @@ def _enclosing_caller(
             "method_declaration",
             "constructor_declaration",
             "compact_constructor_declaration",
-            "lambda_expression",
         }:
-            if current.type == "lambda_expression":
-                current = current.parent
-                continue
-
             name = _node_name(current, source_bytes)
+            if not name and current.type == "compact_constructor_declaration":
+                enclosing = _enclosing_class_names(current, source_bytes)
+                name = enclosing[-1] if enclosing else None
             if not name:
                 return None
-
-            return _qualified_name(
-                current, name, package, source_bytes
-            )
+            return _qualified_name(current, name, package, source_bytes)
 
         current = current.parent
 
@@ -474,24 +476,15 @@ def _extract_calls(
         if node.type == "method_invocation":
             name_node = node.child_by_field_name("name")
             object_node = node.child_by_field_name("object")
-
             if name_node is None:
                 continue
 
-            function_name = get_node_text(name_node, source_bytes)
-            object_name = (
-                get_node_text(object_node, source_bytes)
-                if object_node else None
-            )
-
             calls.append({
-                "function": function_name,
-                "object": object_name,
+                "function": get_node_text(name_node, source_bytes),
+                "object": get_node_text(object_node, source_bytes) if object_node else None,
                 "call_type": "method" if object_node else "direct",
                 "expression": get_node_text(node, source_bytes),
-                "caller": _enclosing_caller(
-                    node, package, source_bytes
-                ),
+                "caller": _enclosing_caller(node, package, source_bytes),
                 "line": node.start_point.row + 1,
                 "start_byte": node.start_byte,
                 "end_byte": node.end_byte,
@@ -503,7 +496,6 @@ def _extract_calls(
 
         elif node.type == "object_creation_expression":
             type_node = node.child_by_field_name("type")
-
             if type_node is None:
                 continue
 
@@ -512,9 +504,7 @@ def _extract_calls(
                 "object": None,
                 "call_type": "constructor",
                 "expression": get_node_text(node, source_bytes),
-                "caller": _enclosing_caller(
-                    node, package, source_bytes
-                ),
+                "caller": _enclosing_caller(node, package, source_bytes),
                 "line": node.start_point.row + 1,
                 "start_byte": node.start_byte,
                 "end_byte": node.end_byte,
@@ -538,30 +528,21 @@ def parse_java_source(
     tree = parser.parse(source_bytes)
     root = tree.root_node
 
-    
     syntax_errors = []
-
     for node in _walk_all(root):
         if node.type == "ERROR" or node.is_missing:
             syntax_errors.append({
-            "message": (
-                f"Missing syntax element: {node.type}"
-                if node.is_missing
-                else "Syntax error"
-            ),
-            "source_range": _source_range(node),
-            "node_type": node.type,
-        })
-
-        # Defensive fallback: Tree-sitter reports an error but no
-        # individual ERROR or missing node was collected.
-        if root.has_error and not syntax_errors:
-            syntax_errors.append({
-                "message": "Java syntax error detected",
-                "source_range": _source_range(root),
-                "node_type": "ERROR",
+                "type": "missing" if node.is_missing else "error",
+                "node_type": node.type,
+                **_position_fields(node),
             })
 
+    if root.has_error and not syntax_errors:
+        syntax_errors.append({
+            "type": "error",
+            "node_type": "ERROR",
+            **_position_fields(root),
+        })
 
     package = _package_name(root, source_bytes)
 
@@ -574,9 +555,7 @@ def parse_java_source(
         "classes": _extract_classes(root, package, source_bytes),
         "imports": _extract_imports(root, source_bytes),
         "exports": [],
-        "function_calls": _extract_calls(
-            root, package, source_bytes
-        ),
+        "function_calls": _extract_calls(root, package, source_bytes),
         "metadata": {
             "parser": "tree-sitter-java",
             "package": package,
