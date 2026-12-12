@@ -1,8 +1,6 @@
-
 from __future__ import annotations
 
 from typing import Any, Optional
-
 
 import tree_sitter_python as tspython
 from tree_sitter import Language, Parser
@@ -62,6 +60,15 @@ def named_children(node: Any) -> list[Any]:
         return []
 
 
+def all_children(node: Any) -> list[Any]:
+    if node is None:
+        return []
+    try:
+        return list(node.children)
+    except (AttributeError, TypeError):
+        return []
+
+
 def node_has_error(node: Any) -> bool:
     if node is None:
         return False
@@ -85,7 +92,7 @@ def get_definition_and_decorators(
                 decorator_text = get_node_text(child, source_bytes)
                 if decorator_text:
                     decorators.append(decorator_text.lstrip("@").strip())
-            elif child.type in ("function_definition", "class_definition"):
+            elif child.type in ("function_definition", "class_definition", "decorated_definition"):
                 next_definition = child
         if next_definition is None:
             break
@@ -129,8 +136,8 @@ def collect_syntax_errors(root_node: Any) -> list[dict[str, Any]]:
                 **get_source_range(node),
             })
 
-        # reversed so pops come out in source order
-        stack.extend(reversed(named_children(node)))
+        # walk all children so unnamed MISSING tokens (e.g. ':', ')') are captured
+        stack.extend(reversed(all_children(node)))
 
     return errors
 
@@ -157,6 +164,7 @@ def _parameter_name(parameter_node: Any, source_bytes: bytes) -> Optional[str]:
         return get_node_text(parameter_node, source_bytes)
 
     return None
+
 
 def _get_parameter_splat_type(parameter_node: Any) -> Optional[str]:
     if parameter_node.type in (
@@ -187,18 +195,20 @@ def extract_parameters(
     keyword_only = False
     positional_only_boundary: Optional[int] = None
 
-    for parameter in named_children(parameter_node):
+    for parameter in all_children(parameter_node):
         parameter_type = parameter.type
 
-        # `/` marker. Everything before it is positional-only, fixed up after the loop
-        # (second name is kept in case the grammar renames the node again)
-        if parameter_type in ("positional_separator", "positional_only_separator"):
+        # `/` marker (named or anonymous depending on grammar version)
+        if parameter_type in ("positional_separator", "positional_only_separator", "/"):
             positional_only_boundary = len(parameters)
             continue
 
-        # bare `*`, anything after it is keyword-only
-        if parameter_type in ("keyword_separator",):
+        # bare `*` marker (named or anonymous depending on grammar version)
+        if parameter_type in ("keyword_separator", "*"):
             keyword_only = True
+            continue
+
+        if not getattr(parameter, "is_named", True):
             continue
 
         splat_type = _get_parameter_splat_type(parameter)
@@ -206,16 +216,10 @@ def extract_parameters(
         if splat_type == "list_splat_pattern":
             keyword_only = True
             kind = "var_positional"
-
         elif splat_type == "dictionary_splat_pattern":
             kind = "var_keyword"
-
         else:
             kind = "keyword_only" if keyword_only else "positional_or_keyword"
-        
-
-
-     
 
         name = _parameter_name(parameter, source_bytes)
         if not name:
@@ -225,17 +229,15 @@ def extract_parameters(
         annotation_node = get_field(parameter, "type")
         default_node = get_field(parameter, "value")
 
-        # some grammar versions don't expose type/value as fields. not guessing
-        # here, they just come back as None
         item: dict[str, Any] = {
             "name": name,
             "kind": kind,
             "annotation": get_node_text(annotation_node, source_bytes),
             "default": get_node_text(default_node, source_bytes),
             "required": (
-            default_node is None
-            and kind not in ("var_positional", "var_keyword")
-        ),
+                default_node is None
+                and kind not in ("var_positional", "var_keyword")
+            ),
         }
         parameters.append(item)
 
@@ -266,7 +268,7 @@ def _make_function_info(
         "name": name,
         "qualified_name": qualified_name,
         "is_async": any(
-            child.type == "async" for child in getattr(definition_node, "children", [])
+            child.type == "async" for child in all_children(definition_node)
         ),
         "decorators": decorators,
         "parameters": extract_parameters(parameters_node, source_bytes),
@@ -288,11 +290,11 @@ def _make_class_info(
     name = get_definition_name(definition_node, source_bytes) or "<anonymous>"
     superclass_node = get_field(definition_node, "superclasses")
     bases = [
-    get_node_text(child, source_bytes)
-    for child in named_children(superclass_node)
-    if child.type != "keyword_argument"
-    and get_node_text(child, source_bytes)
-]
+        get_node_text(child, source_bytes)
+        for child in named_children(superclass_node)
+        if child.type != "keyword_argument"
+        and get_node_text(child, source_bytes)
+    ]
     return {
         "name": name,
         "qualified_name": qualified_name,
@@ -330,6 +332,7 @@ def _definition_children_in_scope(scope_node: Any) -> list[Any]:
     walk(scope_node)
     return found
 
+
 def _extract_function_tree(
     scope_node: Any,
     source_bytes: bytes,
@@ -356,8 +359,6 @@ def _extract_function_tree(
             info["nested_functions"] = _extract_function_tree(
                 body, source_bytes, qualified
             )
-            # a class defined inside a function hangs off the function,
-            # it is not a nested class of anything
             info["local_classes"] = _extract_class_tree(
                 body, source_bytes, qualified, allow_conditional=True
             )
@@ -375,8 +376,6 @@ def _extract_class_tree(
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
 
-    # allow_conditional=False means scope_node is a _SingleNodeScope (see below),
-    # so its children are already the exact nodes we want
     candidates = (
         _definition_children_in_scope(scope_node)
         if allow_conditional else named_children(scope_node)
@@ -398,7 +397,6 @@ def _extract_class_tree(
 
         body = info["body_node"]
         if body is not None:
-            # methods, including ones under class-level if/try
             method_candidates = _definition_children_in_scope(body)
             for method_candidate in method_candidates:
                 method_definition, method_decorators = get_definition_and_decorators(
@@ -432,14 +430,14 @@ def _extract_class_tree(
                         method_body, source_bytes, method_qualified
                     )
                     method_info["local_classes"] = _extract_class_tree(
-                        method_body, source_bytes, method_qualified,
+                        method_body,
+                        source_bytes,
+                        method_qualified,
                         allow_conditional=True,
                     )
 
                 info["methods"].append(method_info)
 
-            # nested classes: only those directly in the class body.
-            # classes inside methods are local_classes, handled above
             nested_candidates = _definition_children_in_scope(body)
             for nested_candidate in nested_candidates:
                 nested_definition, _ = get_definition_and_decorators(
@@ -461,8 +459,6 @@ def _extract_class_tree(
 
 
 class _SingleNodeScope:
-    # Fake "scope" that holds exactly one node. Lets us push a single nested
-    # class back through _extract_class_tree without re-walking the whole body.
     def __init__(self, node: Any) -> None:
         self.named_children = [node]
 
@@ -472,7 +468,6 @@ def _single_node_scope(node: Any) -> _SingleNodeScope:
 
 
 def _strip_internal_nodes(value: Any) -> Any:
-    # body_node is a tree-sitter Node, not JSON serializable. Drop it recursively.
     if isinstance(value, dict):
         return {
             key: _strip_internal_nodes(item)
@@ -510,30 +505,31 @@ def extract_imports(root_node: Any, source_bytes: bytes) -> list[dict[str, Any]]
                 imports.append({
                     "type": "import",
                     **_extract_import_alias(import_node, source_bytes),
+                    "is_relative": False,
                     **get_line_range(node),
                 })
 
         elif node.type == "import_from_statement":
             module_node = get_field(node, "module_name")
+            module_text = get_node_text(module_node, source_bytes)
             imported_nodes = get_field_children(node, "name")
             imported_names = [
                 _extract_import_alias(item, source_bytes)
                 for item in imported_nodes
             ]
 
-            # `from x import *` has no name field, so look for it by node type
             for child in named_children(node):
                 if child.type == "wildcard_import":
                     imported_names.append({"name": "*", "alias": None})
 
             imports.append({
                 "type": "from",
-                "module": get_node_text(module_node, source_bytes),
+                "module": module_text,
                 "imports": imported_names,
+                "is_relative": bool(module_text and module_text.startswith(".")),
                 **get_line_range(node),
             })
 
-        # keep going, imports can sit inside functions, classes and if blocks
         stack.extend(reversed(named_children(node)))
 
     return imports
@@ -570,8 +566,6 @@ def _describe_call_target(function_node: Any, source_bytes: bytes) -> dict[str, 
             "expression": expression,
         }
 
-    # things like foo()(), handlers[k](), (lambda: 1)(). Keep the raw
-    # expression so the call isn't silently dropped
     return {
         "function": expression,
         "object": None,
@@ -590,14 +584,10 @@ def extract_function_calls(root_node: Any, source_bytes: bytes) -> list[dict[str
             return
 
         if node.type == "decorated_definition":
-            definition, _ = get_definition_and_decorators(node, source_bytes)
-            # decorators run when the def is evaluated, so they belong to the
-            # outer scope, not the function they decorate
+            # Decorators and the wrapped definition both start in the enclosing scope;
+            # walking all children handles single or nested wrappers consistently.
             for child in named_children(node):
-                if child.type == "decorator":
-                    walk(child, scope_stack)
-                elif child == definition:
-                    walk(child, scope_stack)
+                walk(child, scope_stack)
             return
 
         if node.type == "class_definition":
@@ -605,8 +595,6 @@ def extract_function_calls(root_node: Any, source_bytes: bytes) -> list[dict[str
             class_scope = scope_stack + (name,)
             body = get_field(node, "body")
 
-            # base class expressions are evaluated in the parent scope,
-            # only the body gets the class scope
             for child in named_children(node):
                 if body is not None and child == body:
                     walk(child, class_scope)
@@ -618,8 +606,6 @@ def extract_function_calls(root_node: Any, source_bytes: bytes) -> list[dict[str
             name = get_definition_name(node, source_bytes) or "<anonymous>"
             body = get_field(node, "body")
 
-            # same idea: default values and annotations run in the enclosing
-            # scope, e.g. def f(x=load()) calls load() from outside f
             for child in named_children(node):
                 if body is not None and child == body:
                     walk(child, scope_stack + (name,))
@@ -640,7 +626,6 @@ def extract_function_calls(root_node: Any, source_bytes: bytes) -> list[dict[str
                 "end_byte": node.end_byte,
             })
 
-        # no return above for calls on purpose, args can contain more calls
         for child in named_children(node):
             walk(child, scope_stack)
 
@@ -660,7 +645,7 @@ def extract_code_structure(
         root_node, source_bytes, allow_conditional=True
     )
 
-    result = {
+    return {
         "file_path": file_path,
         "language": "python",
         "has_syntax_errors": node_has_error(root_node),
@@ -670,7 +655,6 @@ def extract_code_structure(
         "imports": extract_imports(root_node, source_bytes),
         "function_calls": extract_function_calls(root_node, source_bytes),
     }
-    return result
 
 
 def parse_python_source(

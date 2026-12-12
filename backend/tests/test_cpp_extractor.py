@@ -1,4 +1,3 @@
-
 import pytest
 
 from app.services.extractors.cpp_extractor import parse_cpp_source
@@ -69,6 +68,19 @@ T identity(T value) {
 """
 
 
+def flatten_classes(classes):
+    result = []
+    for cls in classes:
+        result.append(cls)
+        nested = (
+            cls.get("nested_classes", [])
+            if isinstance(cls, dict)
+            else cls.nested_classes
+        )
+        result.extend(flatten_classes(nested))
+    return result
+
+
 @pytest.fixture(scope="module")
 def extracted():
     return parse_cpp_source(CPP_SOURCE, file_path="main.cpp")
@@ -88,12 +100,18 @@ def test_cpp_source_has_no_syntax_errors(extracted):
 def test_namespace_and_nested_class_names(extracted):
     classes = {
         item["qualified_name"]: item
-        for item in extracted["classes"]
+        for item in flatten_classes(extracted["classes"])
     }
 
     assert "database::Connection" in classes
     assert "database::Connection::Pool" in classes
     assert "internal::QueryBuilder" in classes
+
+    connection = classes["database::Connection"]
+    assert any(
+        nested["qualified_name"] == "database::Connection::Pool"
+        for nested in connection["nested_classes"]
+    )
 
 
 def test_namespace_qualified_functions(extracted):
@@ -111,7 +129,7 @@ def test_namespace_qualified_functions(extracted):
 def test_class_methods_have_qualified_names(extracted):
     classes = {
         item["qualified_name"]: item
-        for item in extracted["classes"]
+        for item in flatten_classes(extracted["classes"])
     }
 
     connection_methods = {
@@ -214,13 +232,19 @@ def test_function_calls_have_correct_callers(extracted):
 
 
 def test_include_directives_are_extracted(extracted):
-    modules = {
-        item["module"]
+    imports_by_module = {
+        item["module"]: item
         for item in extracted["imports"]
     }
 
-    assert "<iostream>" in modules
-    assert '"database.h"' in modules
+    assert "iostream" in imports_by_module
+    assert "database.h" in imports_by_module
+
+    assert imports_by_module["iostream"]["is_relative"] is False
+    assert imports_by_module["iostream"]["metadata"]["raw_path"] == "<iostream>"
+
+    assert imports_by_module["database.h"]["is_relative"] is True
+    assert imports_by_module["database.h"]["metadata"]["raw_path"] == '"database.h"'
 
 
 def test_normalized_output_matches_shared_schema(normalized):
@@ -228,7 +252,8 @@ def test_normalized_output_matches_shared_schema(normalized):
     assert normalized.file_path == "main.cpp"
     assert normalized.has_syntax_errors is False
 
-    assert len(normalized.classes) >= 3
+    all_classes = flatten_classes(normalized.classes)
+    assert len(all_classes) >= 3
     assert len(normalized.functions) >= 5
 
 

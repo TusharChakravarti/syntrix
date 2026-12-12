@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
@@ -16,6 +15,8 @@ SupportedLanguage = Literal[
 
 
 class SourceRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     start_line: int
     end_line: int
     start_byte: int
@@ -23,6 +24,8 @@ class SourceRange(BaseModel):
 
 
 class SyntaxErrorInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     type: Literal["error", "missing"]
     node_type: str
     start_line: int
@@ -32,6 +35,8 @@ class SyntaxErrorInfo(BaseModel):
 
 
 class ParameterInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     kind: Optional[str] = None
     annotation: Optional[str] = None
@@ -40,6 +45,8 @@ class ParameterInfo(BaseModel):
 
 
 class FunctionInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     qualified_name: str
     is_async: bool = False
@@ -61,6 +68,8 @@ class FunctionInfo(BaseModel):
 
 
 class ClassInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     qualified_name: str
     bases: list[str] = Field(default_factory=list)
@@ -78,11 +87,15 @@ class ClassInfo(BaseModel):
 
 
 class ImportInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     type: str
     name: Optional[str] = None
     alias: Optional[str] = None
     module: Optional[str] = None
     imports: list[dict[str, Any]] = Field(default_factory=list)
+    is_relative: bool = False
+    is_type_only: bool = False
 
     start_line: int
     end_line: int
@@ -91,15 +104,24 @@ class ImportInfo(BaseModel):
 
 
 class ExportInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     kind: Optional[str] = None
     alias: Optional[str] = None
+    module: Optional[str] = None
+    is_default: bool = False
+    is_reexport: bool = False
+    is_type_only: bool = False
+
     start_line: Optional[int] = None
     end_line: Optional[int] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class FunctionCallInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     function: Optional[str] = None
     object: Optional[str] = None
     call_type: str = "unknown"

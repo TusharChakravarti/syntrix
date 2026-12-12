@@ -184,3 +184,118 @@ def test_normalized_output_matches_shared_schema():
     assert normalized.language == "javascript"
     assert normalized.file_path == "hello.js"
     assert len(normalized.functions) == 1
+
+
+def test_exported_function_has_correct_symbol_name():
+    result = parse_javascript_source(
+        """
+        export function signup(req, res) {
+            return res.json({ success: true });
+        }
+        """
+    )
+
+    assert len(result["exports"]) == 1
+
+    export = result["exports"][0]
+
+    assert export["name"] == "signup"
+    assert export["kind"] == "function"
+    assert export["alias"] == "signup"
+    assert export["is_default"] is False
+    assert export["is_reexport"] is False
+
+
+def test_exported_variable_and_aliased_export():
+    result = parse_javascript_source(
+        """
+        const signup = () => true;
+        const logout = () => false;
+
+        export { signup, logout as signOut };
+        """
+    )
+
+    exports = result["exports"]
+
+    assert len(exports) == 2
+
+    signup = next(
+        item for item in exports
+        if item["name"] == "signup"
+    )
+
+    signout = next(
+        item for item in exports
+        if item["name"] == "logout"
+    )
+
+    assert signup["alias"] == "signup"
+    assert signup["kind"] == "named"
+
+    assert signout["alias"] == "signOut"
+    assert signout["kind"] == "named"
+
+
+def test_default_export_with_multiple_spaces():
+    result = parse_javascript_source(
+        """
+        const User = {};
+        export  default User;
+        """
+    )
+
+    assert len(result["exports"]) == 1
+
+    export = result["exports"][0]
+
+    assert export["name"] == "User"
+    assert export["alias"] == "default"
+    assert export["is_default"] is True
+    assert export["kind"] == "default"
+
+
+
+
+
+def test_exported_variable_and_aliased_export():
+    result = parse_javascript_source(
+        """
+        const signup = () => true;
+        const logout = () => false;
+
+        export { signup, logout as signOut };
+        """
+    )
+
+    exports = result["exports"]
+
+    assert len(exports) == 2
+
+    signup = next(item for item in exports if item["name"] == "signup")
+    logout = next(item for item in exports if item["name"] == "logout")
+
+    assert signup["alias"] == "signup"
+    assert signup["kind"] == "named"
+
+    assert logout["alias"] == "signOut"
+    assert logout["kind"] == "named"
+
+
+
+def test_default_export_with_multiple_spaces():
+    result = parse_javascript_source(
+        """
+        const User = {};
+        export  default User;
+        """
+    )
+
+    assert len(result["exports"]) == 1
+
+    export = result["exports"][0]
+
+    assert export["name"] == "User"
+    assert export["alias"] == "default"
+    assert export["is_default"] is True
+    assert export["kind"] == "default"
