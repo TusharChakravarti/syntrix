@@ -506,25 +506,34 @@ def test_finds_imports_by_source_and_target_file():
     assert len(result.find_from_file("src/app.js")) == 1
     assert len(result.find_to_file("src/utils.js")) == 1
 
-
-def test_skips_non_javascript_and_typescript_files():
-    python_file = make_file(
-        "src/main.py",
-        make_structure(
-            language="python",
-            imports=[
-                {
-                    "type": "from",
-                    "module": "./utils",
-                    "imports": [{"name": "run", "alias": None}],
-                }
-            ],
+def test_resolves_python_files():
+    files = [
+        make_file(
+            "src/main.py",
+            make_structure(
+                language="python",
+                imports=[
+                    {
+                        "type": "from",
+                        "module": "src.utils",
+                        "imports": [{"name": "run", "alias": None}],
+                    }
+                ],
+            ),
         ),
-    )
+        make_file(
+            "src/utils.py",
+            make_structure(language="python"),
+        ),
+    ]
 
-    result = resolve(python_file)
+    result = resolve(*files)
 
-    assert result.total_imports == 0
+    assert result.total_imports == 1
+    assert result.resolutions[0].source_file == "src/main.py"
+    assert result.resolutions[0].status == "resolved"
+    assert result.resolutions[0].target_file == "src/utils.py"
+
 
 
 def test_ambiguous_extensionless_module_is_reported():
