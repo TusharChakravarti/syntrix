@@ -5,9 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.dependency_resolver.file_index import (
-    FileIndex,
-)
+from app.services.dependency_resolver.file_index import FileIndex
 
 
 @dataclass(frozen=True)
@@ -112,7 +110,6 @@ class SymbolIndex:
 
 
 def _get_value(value: Any, key: str, default: Any = None) -> Any:
-    """Read a field from either a dictionary or a Pydantic model."""
     if isinstance(value, dict):
         return value.get(key, default)
 
@@ -130,18 +127,46 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 
 def _read_location(data: dict[str, Any]) -> tuple[int, int, int, int]:
-    """
-    Read source coordinates.
-
-    Line and byte positions are required by the shared CodeStructure schema.
-    Defaults make the index tolerant of older or partially populated records.
-    """
     return (
         int(data.get("start_line") or 0),
         int(data.get("end_line") or 0),
         int(data.get("start_byte") or 0),
         int(data.get("end_byte") or 0),
     )
+
+
+def _build_symbol_metadata(
+    data: dict[str, Any],
+    kind: str,
+) -> dict[str, Any]:
+    """
+    Preserve both parser metadata and structural information.
+
+    IndexedSymbol intentionally has a compact, language-independent shape.
+    Language-specific details therefore live in its metadata dictionary.
+    """
+    metadata = dict(data.get("metadata") or {})
+
+    structural_fields = {
+        "parameters",
+        "local_variables",
+        "fields",
+        "bases",
+        "return_type",
+        "type",
+        "decorators",
+        "nested_functions",
+        "local_classes",
+        "nested_classes",
+    }
+
+    for key in structural_fields:
+        if key in data:
+            metadata[key] = data[key]
+
+    metadata.setdefault("symbol_kind", kind)
+
+    return metadata
 
 
 def _add_symbol(
@@ -172,7 +197,7 @@ def _add_symbol(
         parent_qualified_name=parent_qualified_name,
         is_top_level=is_top_level,
         is_async=bool(data.get("is_async", False)),
-        metadata=dict(data.get("metadata") or {}),
+        metadata=_build_symbol_metadata(data, kind),
     )
 
     index.symbols.append(symbol)
@@ -207,7 +232,6 @@ def _index_function(
         is_top_level=is_top_level,
     )
 
-    # Functions declared inside this function.
     for nested_function in data.get("nested_functions") or []:
         _index_function(
             index,
@@ -217,7 +241,6 @@ def _index_function(
             is_top_level=False,
         )
 
-    # Classes declared inside this function.
     for local_class in data.get("local_classes") or []:
         _index_class(
             index,
@@ -254,7 +277,6 @@ def _index_class(
         is_top_level=is_top_level,
     )
 
-    # Methods are indexed as functions, with the class as their parent.
     for method in data.get("methods") or []:
         _index_function(
             index,
@@ -264,7 +286,6 @@ def _index_class(
             is_top_level=False,
         )
 
-    # Nested classes declared inside this class.
     for nested_class in data.get("nested_classes") or []:
         _index_class(
             index,
@@ -289,8 +310,6 @@ def _index_export(
     is_default = bool(data.get("is_default", False))
     alias = data.get("alias")
 
-    # In the normalized schema, `name` is the local declaration name.
-    # `alias` is the public exported name. Default exports use "default".
     exported_name = "default" if is_default else (alias or local_name)
 
     indexed_export = IndexedExport(
@@ -314,10 +333,9 @@ def _index_export(
 
 def build_symbol_index(file_index: FileIndex) -> SymbolIndex:
     """
-    Build a repository-wide symbol index from an existing FileIndex.
+    Build a repository-wide symbol index from normalized CodeStructure data.
 
-    This function consumes normalized CodeStructure data. It does not
-    re-parse source files or invoke Tree-sitter.
+    No source files are re-parsed here.
     """
     index = SymbolIndex()
 
