@@ -30,17 +30,19 @@ class LanguageDispatcher:
     Detects a source file's language and delegates
     extraction to its corresponding language extractor.
     """
-
     EXTENSION_MAP = {
         ".py": "python",
         ".pyi": "python",
 
+        ".c": "cpp",
         ".cpp": "cpp",
         ".cc": "cpp",
         ".cxx": "cpp",
+        ".h": "cpp",
         ".hpp": "cpp",
         ".hh": "cpp",
         ".hxx": "cpp",
+        ".inl": "cpp",
 
         ".java": "java",
 
@@ -51,7 +53,10 @@ class LanguageDispatcher:
 
         ".ts": "typescript",
         ".tsx": "typescript",
+        ".mts": "typescript",
+        ".cts": "typescript",
     }
+   
 
     def __init__(self) -> None:
         self.extractors: dict[

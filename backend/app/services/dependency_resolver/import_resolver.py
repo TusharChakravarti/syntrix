@@ -19,9 +19,11 @@ SUPPORTED_LANGUAGES = {
     "python",
     "java",
     "cpp",
+    "c",
 }
 
 JS_TS_LANGUAGES = {"javascript", "typescript"}
+CPP_LANGUAGES = {"cpp", "c"}
 
 SOURCE_EXTENSIONS = (
     ".ts",
@@ -174,11 +176,22 @@ def _create_resolution(
         )
 
 
+def _language_matches(
+    indexed_language: str,
+    expected: str | set[str] | None,
+) -> bool:
+    if expected is None:
+        return True
+    if isinstance(expected, str):
+        return indexed_language == expected
+    return indexed_language in expected
+
+
 def _unique_suffix_match(
     file_index: FileIndex,
     relative_suffix: str,
     *,
-    language: str | None = None,
+    language: str | set[str] | None = None,
 ) -> tuple[str | None, str]:
     """Match a repo file ending in `/<relative_suffix>` or exact `<relative_suffix>`."""
     normalized = _normalize_path(relative_suffix)
@@ -187,7 +200,7 @@ def _unique_suffix_match(
     matches = [
         path
         for path, indexed_file in file_index.files_by_path.items()
-        if (language is None or indexed_file.language == language)
+        if _language_matches(indexed_file.language, language)
         and (path == normalized or path.endswith(suffix_with_slash))
     ]
 
@@ -280,91 +293,6 @@ def _resolve_js_module_file(
         return None, "ambiguous", "multiple_module_file_matches"
 
     return matching_files[0], "resolved", None
-
-def _resolve_python_reexport(
-    module_file: str,
-    imported_name: str,
-    file_index: FileIndex,
-    symbol_index: SymbolIndex,
-    visited: set[tuple[str, str]] | None = None,
-):
-    """
-    Follow Python re-exports to find the actual indexed declaration.
-
-    Example:
-        package/__init__.py:
-            from .module import MyClass
-
-        Resolves MyClass to module.py.
-    """
-    if visited is None:
-        visited = set()
-
-    key = (module_file, imported_name)
-
-    if key in visited:
-        return None
-
-    visited.add(key)
-
-    # First, check whether the symbol is declared directly in this file.
-    matching_symbols = [
-        symbol
-        for symbol in symbol_index.symbols
-        if symbol.file_path == module_file
-        and symbol.name == imported_name
-    ]
-
-    if len(matching_symbols) == 1:
-        return matching_symbols[0]
-
-    if len(matching_symbols) > 1:
-        return None
-
-    indexed_file = file_index.get(module_file)
-
-    if indexed_file is None:
-        return None
-
-    # Look for an import that exposes the requested name.
-    imports = indexed_file.structure.get("imports", [])
-
-    for import_item in imports:
-        if import_item.get("type") != "from":
-            continue
-
-        module_specifier = import_item.get("module")
-        if not module_specifier:
-            continue
-
-        for imported in import_item.get("imports", []):
-            original_name = imported.get("name")
-            local_name = imported.get("alias") or original_name
-
-            if local_name != imported_name:
-                continue
-
-            target_file = _resolve_python_module_path(
-                module_file,
-                module_specifier,
-                file_index,
-            )
-
-            if target_file is None:
-                continue
-
-            target_symbol = _resolve_python_reexport(
-                target_file,
-                original_name,
-                file_index,
-                symbol_index,
-                visited,
-            )
-
-            if target_symbol is not None:
-                return target_symbol
-
-    return None
 
 
 def _normalize_js_import_entries(
@@ -793,24 +721,19 @@ def _find_python_symbol(
         return top_level
     return [s for s in in_file if s.name == symbol_name]
 
+
 def _python_import_local_name(
     module_name: str,
     alias: str | None,
 ) -> str:
     """
     Python binding rules:
-
-    import app.services.auth
-        -> app
-
-    import app.services.auth as auth
-        -> auth
+      import app.services.auth       -> app
+      import app.services.auth as a  -> a
     """
     if alias:
         return alias
-
     return module_name.split(".", 1)[0]
-
 
 
 def _find_python_reexport_symbols(
@@ -835,24 +758,19 @@ def _find_python_reexport_symbols(
         external_reexports = []
 
     key = (module_file, imported_name)
-
     if key in visited:
         return []
-
     visited.add(key)
 
-    # First check for a declaration directly in this module.
     direct_matches = _find_python_symbol(
         symbol_index,
         module_file,
         imported_name,
     )
-
     if direct_matches:
         return direct_matches
 
     indexed_file = file_index.get(module_file)
-
     if indexed_file is None:
         return []
 
@@ -863,18 +781,15 @@ def _find_python_reexport_symbols(
 
     for raw_import in imports:
         import_data = _as_dict(raw_import)
-
         if import_data.get("type") != "from":
             continue
 
         module_specifier = import_data.get("module") or ""
-
         if not module_specifier:
             continue
 
         for raw_entry in import_data.get("imports") or []:
             entry = _as_dict(raw_entry)
-
             original_name = entry.get("name")
             local_name = entry.get("alias") or original_name
 
@@ -887,11 +802,8 @@ def _find_python_reexport_symbols(
                 file_index,
             )
 
-            # The re-export points to an external package.
             if status == "external" or reason == "external_python_module":
-                external_reexports.append(
-                    (module_specifier, original_name)
-                )
+                external_reexports.append((module_specifier, original_name))
                 continue
 
             if status != "resolved" or target_file is None:
@@ -905,12 +817,9 @@ def _find_python_reexport_symbols(
                 visited,
                 external_reexports,
             )
-
             discovered.extend(matches)
 
-    # Deduplicate declarations reached through multiple import paths.
     unique = {}
-
     for symbol in discovered:
         identity = (
             symbol.file_path,
@@ -936,7 +845,6 @@ def _resolve_python_file_imports(
         start_line = import_data.get("start_line")
         end_line = import_data.get("end_line")
 
-        # `import pkg.mod` or `import pkg.mod as m`
         if import_type == "import":
             module_name = import_data.get("name") or ""
             alias = import_data.get("alias")
@@ -983,7 +891,6 @@ def _resolve_python_file_imports(
             imported_name = entry.get("name")
             local_name = entry.get("alias") or imported_name
 
-            # Wildcard import.
             if imported_name == "*":
                 _create_resolution(
                     result_index,
@@ -1003,7 +910,6 @@ def _resolve_python_file_imports(
                 )
                 continue
 
-            # Try resolving the imported name as a submodule.
             sub_specifier = (
                 f"{module_specifier}{imported_name}"
                 if module_specifier.endswith(".")
@@ -1011,12 +917,10 @@ def _resolve_python_file_imports(
             )
 
             if base_status != "resolved" or base_file is None:
-                sub_file, sub_status, sub_reason = (
-                    _resolve_python_module_path(
-                        source_file,
-                        sub_specifier,
-                        file_index,
-                    )
+                sub_file, sub_status, sub_reason = _resolve_python_module_path(
+                    source_file,
+                    sub_specifier,
+                    file_index,
                 )
 
                 if sub_status == "resolved" and sub_file is not None:
@@ -1052,17 +956,14 @@ def _resolve_python_file_imports(
                 )
                 continue
 
-            # First, check for a declaration directly in the provider module.
             matches = _find_python_symbol(
                 symbol_index,
                 base_file,
                 imported_name,
             )
 
-            # Track external packages reached through re-export chains.
             external_reexports: list[tuple[str, str]] = []
 
-            # Follow local re-export chains if no direct declaration exists.
             if not matches:
                 matches = _find_python_reexport_symbols(
                     base_file,
@@ -1074,7 +975,6 @@ def _resolve_python_file_imports(
 
             if len(matches) == 1:
                 target_symbol = matches[0]
-
                 _create_resolution(
                     result_index,
                     ImportResolution(
@@ -1108,12 +1008,8 @@ def _resolve_python_file_imports(
                     ),
                 )
                 continue
-                        # Prefer a real local submodule over an external re-export
-            # with the same name from the package's __init__.py.
-            if (
-                base_file.endswith("/__init__.py")
-                or base_file == "__init__.py"
-            ):
+
+            if base_file.endswith("/__init__.py") or base_file == "__init__.py":
                 sub_file, sub_status, _ = _resolve_python_module_path(
                     source_file,
                     sub_specifier,
@@ -1138,10 +1034,7 @@ def _resolve_python_file_imports(
                     )
                     continue
 
-            # The local module re-exports a symbol from an external package.
             if external_reexports:
-                external_reexports = list(dict.fromkeys(external_reexports))
-
                 _create_resolution(
                     result_index,
                     ImportResolution(
@@ -1159,9 +1052,6 @@ def _resolve_python_file_imports(
                 )
                 continue
 
-           
-
-            # The module exists, but its declaration isn't indexed.
             _create_resolution(
                 result_index,
                 ImportResolution(
@@ -1177,7 +1067,6 @@ def _resolve_python_file_imports(
                     end_line=end_line,
                 ),
             )
-
 
 
 # =========================================================================
@@ -1222,7 +1111,6 @@ def _resolve_java_file_imports(
             else (module or imported_name or "")
         )
 
-        # Wildcard import: `import com.example.service.*;` or `import static com.example.Util.*;`
         if is_wildcard:
             if is_static:
                 class_matches = [
@@ -1298,7 +1186,6 @@ def _resolve_java_file_imports(
                 )
             continue
 
-        # Named import: `import com.example.User;` or `import static com.example.Util.add;`
         fqn = full_specifier
         matches = symbol_index.find_by_qualified_name(fqn)
 
@@ -1322,10 +1209,18 @@ def _resolve_java_file_imports(
             continue
 
         if len(matches) > 1:
-            # Static overloaded methods share a qualified_name inside the same file.
-            files = {m.file_path for m in matches}
-            if len(files) == 1:
-                only_file = next(iter(files))
+            files = {match.file_path for match in matches}
+            is_overloaded_method_import = (
+                is_static
+                and len(files) == 1
+                and all(
+                    match.kind in {"function", "method"}
+                    for match in matches
+                )
+            )
+
+            if is_overloaded_method_import:
+                target_file = next(iter(files))
                 _create_resolution(
                     result_index,
                     ImportResolution(
@@ -1333,10 +1228,10 @@ def _resolve_java_file_imports(
                         module_specifier=fqn,
                         imported_name=imported_name,
                         local_name=imported_name,
-                        module_file=only_file,
-                        target_file=only_file,
-                        status="ambiguous",
-                        reason="multiple_matching_declarations",
+                        module_file=target_file,
+                        target_file=target_file,
+                        status="resolved",
+                        reason="static_overloaded_import",
                         start_line=start_line,
                         end_line=end_line,
                     ),
@@ -1357,8 +1252,6 @@ def _resolve_java_file_imports(
                 )
             continue
 
-        # For static field/constant imports (`import static com.pkg.Const.MAX;`),
-        # the enclosing class may be indexed even though the constant is not.
         if is_static and module:
             enclosing_classes = [
                 s
@@ -1384,6 +1277,22 @@ def _resolve_java_file_imports(
                 )
                 continue
 
+        if not is_static and module in java_packages:
+            _create_resolution(
+                result_index,
+                ImportResolution(
+                    source_file=source_file,
+                    module_specifier=fqn,
+                    imported_name=imported_name,
+                    local_name=imported_name,
+                    status="unresolved",
+                    reason="imported_type_not_found",
+                    start_line=start_line,
+                    end_line=end_line,
+                ),
+            )
+            continue
+
         _create_resolution(
             result_index,
             ImportResolution(
@@ -1400,7 +1309,7 @@ def _resolve_java_file_imports(
 
 
 # =========================================================================
-# 4. C++
+# 4. C / C++
 # =========================================================================
 
 
@@ -1440,9 +1349,9 @@ def _resolve_cpp_include(
     if len(root_matches) > 1:
         return None, "ambiguous", "multiple_header_matches"
 
-    # 3. Unique suffix match anywhere in the repo (handles custom `-I` paths).
+    # 3. Unique suffix match anywhere in the repo (supports both `cpp` and `c` headers).
     matched_path, suffix_status = _unique_suffix_match(
-        file_index, normalized_header, language="cpp"
+        file_index, normalized_header, language=CPP_LANGUAGES
     )
     if suffix_status == "resolved" and matched_path is not None:
         return matched_path, "resolved", None
@@ -1501,7 +1410,7 @@ def resolve_imports(
     symbol_index: SymbolIndex,
 ) -> ImportResolutionIndex:
     """
-    Resolve imports across all supported languages (JS/TS, Python, Java, C++).
+    Resolve imports across all supported languages (JS/TS, Python, Java, C/C++).
 
     Uses the existing FileIndex and SymbolIndex without re-parsing source files.
     """
@@ -1542,7 +1451,7 @@ def resolve_imports(
                 symbol_index=symbol_index,
                 java_packages=java_packages,
             )
-        elif language == "cpp":
+        elif language in CPP_LANGUAGES:
             _resolve_cpp_file_imports(
                 result_index=result_index,
                 source_file=indexed_file.file_path,

@@ -44,6 +44,22 @@ class ParameterInfo(BaseModel):
     required: Optional[bool] = None
 
 
+class VariableInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    type: Optional[str] = None
+    initializer: Optional[str] = None
+    scope: Optional[str] = None
+
+    start_line: Optional[int] = None
+    end_line: Optional[int] = None
+    start_byte: Optional[int] = None
+    end_byte: Optional[int] = None
+
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class FunctionInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -52,6 +68,7 @@ class FunctionInfo(BaseModel):
     is_async: bool = False
     decorators: list[str] = Field(default_factory=list)
     parameters: list[ParameterInfo] = Field(default_factory=list)
+    local_variables: list[VariableInfo] = Field(default_factory=list)
 
     start_line: int
     end_line: int
@@ -74,6 +91,7 @@ class ClassInfo(BaseModel):
     qualified_name: str
     bases: list[str] = Field(default_factory=list)
     decorators: list[str] = Field(default_factory=list)
+    fields: list[VariableInfo] = Field(default_factory=list)
 
     start_line: int
     end_line: int
@@ -127,6 +145,11 @@ class FunctionCallInfo(BaseModel):
     call_type: str = "unknown"
     expression: Optional[str] = None
     caller: Optional[str] = None
+
+    arg_count: Optional[int] = None
+    arg_hints: list[dict[str, Any]] = Field(default_factory=list)
+    receiver_chain: list[dict[str, Any]] = Field(default_factory=list)
+    enclosing_type: Optional[str] = None
 
     line: int
     start_byte: int
