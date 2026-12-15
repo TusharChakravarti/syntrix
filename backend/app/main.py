@@ -1,10 +1,38 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
+
+from sqlalchemy import text
+
 from app.core.config import settings
+from app.core.database import engine
+from app.core.neo4j import connect_neo4j, close_neo4j
+
 from app.api.routes.health import router as health_router
 from app.api.routes.users import router as user_router
 from app.api.routes.organization import router as organization_router
 from app.api.routes.repositories import router as repository_router
 from app.api.routes.github_installations import router as github_installation_router
+
+
+@asynccontextmanager
+async def lifespan(app:FastAPI):
+     """
+    Manage database connections during application lifecycle.
+    """
+     try:
+
+         async with engine.connect() as connection:
+             await connection.execute(text("SELECT 1"))
+
+         
+         await connect_neo4j()
+
+         yield
+     finally:
+         await close_neo4j()
+         await engine.dispose()
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
@@ -19,6 +47,7 @@ app.include_router(repository_router)
 app.include_router(github_installation_router)
 
 
+
 @app.get("/")
 def root():
     return{
@@ -26,6 +55,4 @@ def root():
         "status":"running"
     }
 
-@app.get("/health")
-def health_check():
-    return {"status":"health"}
+
