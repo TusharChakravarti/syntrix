@@ -15,16 +15,39 @@ services:
   redis:
     image: redis:8-alpine
     container_name: syntrix-redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: syntrix-neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/syntrix_dev_password
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+
+
 
   
 
 volumes:
   postgres_data:
   redis_data:
+  neo4j_data:
+  neo4j_logs:
+
+
 
   
 
