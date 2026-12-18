@@ -80,10 +80,102 @@ async def _write_graph(
 
 )-> None:
    await tx.run(
-      """
-     MERGE (r:)
-      """
+       """
+           MERGE (r:Repository {id:$id})
+           SET r += $properties
+      
+           MERGE (i:Ingestion {id:$ingestion_id})
+           set i+=$ingestion_properties
+      
+           MERGE (r)-[:HAS_INGESTION]-> (i)
+            """,
+            id = repository["id"],
+            properties = repository,
+            ingestion_id = ingestion["id"],
+            ingestion_properties=ingestion
+      
    )
+   for batch in file_batches:
+      await tx.run(
+         """
+           MATCH (i:Ingestion {id: $ingestion_id})
+
+            UNWIND $files AS row
+
+            MERGE (f:File {id: row.id})
+            SET f += row
+
+            MERGE (i)-[:CONTAINS_FILE]->(f)
+
+         """,
+            ingestion_id=ingestion["id"],
+            files=batch,
+      )
+     
+async def sync_ingestion_to_neo4j(
+    db: AsyncSession,
+    ingestion_id: int,
+) -> dict[str, int]:
+
+    """
+    Synchronize one PostgreSQL repository ingestion into Neo4j.
+
+    PostgreSQL remains the source of truth.
+    Repeated calls are safe because all graph nodes use stable DB IDs.
+    """
+
+    result = await db.execute(
+       select(RepositoryIngestion)
+       .where(RepositoryIngestion.id==ingestion_id)
+       .options(
+            selectinload(RepositoryIngestion.repository),
+            selectinload(RepositoryIngestion.files),
+        )
+    )
+    ingestion_record = result.scalar_one_or_none()
+
+    if ingestion_record is None:
+        raise ValueError(f"Ingestion {ingestion_id} was not found.")
+
+    repository_record  = ingestion_record.repository
+    repository_properties = _build_repository_properties(repository_record)
+    ingestion_properties = _build_ingestion_properties(ingestion_record)
+
+    file_rows = [
+        _build_file_properties(
+            repository_id=repository_record.id,
+            ingestion_id=ingestion_record.id,
+            file=file,
+        )
+        for file in ingestion_record.files
+    ]
+
+    file_batches = [
+        file_rows[index:index + BATCH_SIZE]
+        for index in range(0, len(file_rows), BATCH_SIZE)
+    ]
+
+    driver = get_neo4j_driver()
+
+    async with driver.session() as session:
+        await session.execute_write(
+            _write_graph,
+            repository_properties,
+            ingestion_properties,
+            file_batches,
+        )
+
+    return {
+        "repositories": 1,
+        "ingestions": 1,
+        "files": len(file_rows),
+    }
+
+
+    
+
+   
+
 
 
 
