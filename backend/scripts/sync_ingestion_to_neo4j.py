@@ -22,6 +22,33 @@ async def main(ingestion_id: int) -> None:
         print(f"Ingestions:   {stats['ingestions']}")
         print(f"Files:        {stats['files']}")
 
+        print(f"Classes:      {stats['classes']}")
+        print(f"Functions:    {stats['functions']}")
+        print(f"Methods:      {stats['methods']}")
+
+        print("\n--- CALL RELATIONSHIPS ---")
+        print(f"Total calls:       {stats['total_calls']}")
+        print(f"Resolved calls:    {stats['resolved_calls']}")
+        print(f"CALLS created:     {stats['calls_created']}")
+        print(f"Missing endpoints: {stats['missing_call_endpoints']}")
+
+        print("\n--- IMPORT RELATIONSHIPS ---")
+        print(f"Total imports:       {stats['total_imports']}")
+        print(f"Resolved imports:    {stats['resolved_imports']}")
+        print(f"Unresolved imports:  {stats['unresolved_imports']}")
+        print(f"Ambiguous imports:   {stats['ambiguous_imports']}")
+        print(f"External imports:    {stats['external_imports']}")
+        print(f"IMPORTS created:     {stats['imports_created']}")
+        print(f"Missing endpoints:   {stats['missing_import_endpoints']}")
+
+        print("\n--- INHERITANCE RELATIONSHIPS ---")
+        print(f"Total candidates:    {stats['total_inheritance_candidates']}")
+        print(f"Resolved:            {stats['resolved_inheritances']}")
+        print(f"Unresolved:          {stats['unresolved_inheritances']}")
+        print(f"Ambiguous:           {stats['ambiguous_inheritances']}")
+        print(f"INHERITS created:    {stats['inheritances_created']}")
+        print(f"Missing endpoints:   {stats['missing_inheritance_endpoints']}")
+
     finally:
         await close_neo4j()
         await engine.dispose()
