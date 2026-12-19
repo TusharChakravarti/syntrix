@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+
+
 from fastapi import FastAPI
 
 from sqlalchemy import text
@@ -12,7 +14,14 @@ from app.api.routes.users import router as user_router
 from app.api.routes.organization import router as organization_router
 from app.api.routes.repositories import router as repository_router
 from app.api.routes.github_installations import router as github_installation_router
+from app.api.routes.impact_analysis import router as impact_analysis_router
 
+from app.api.routes.dependency_graph import router as dependency_graph_router
+
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -36,7 +45,8 @@ async def lifespan(app:FastAPI):
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
-    debug= settings.debug
+    debug= settings.debug,
+    lifespan=lifespan,
 
 )
 
@@ -45,7 +55,8 @@ app.include_router(user_router)
 app.include_router(organization_router)
 app.include_router(repository_router)
 app.include_router(github_installation_router)
-
+app.include_router(impact_analysis_router)
+app.include_router(dependency_graph_router)
 
 
 @app.get("/")
