@@ -1,8 +1,12 @@
 import logging
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from sqlalchemy import select
+from app.models.repository_ingestion import RepositoryIngestion
 from app.api.deps import get_db
+
+from app.models.repository_ingestion import RepositoryIngestion
+from app.services.graph_ingestion import sync_ingestion_to_neo4j
 
 from app.schemas.repository import (
     RepositoryResponse,
@@ -188,3 +192,80 @@ async def create_repository_ingestion_route(
             status_code=500,
             detail="Repository ingestion failed. Check the ingestion record for details.",
         ) from error
+
+
+@router.get(
+    "/repositories/{repository_id}/ingestions",
+    response_model=list[RepositoryIngestionResponse],
+)
+async def get_repository_ingestions_route(
+    repository_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    repository = await get_repository(db, repository_id)
+
+    if repository is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Repository not found",
+        )
+
+    result = await db.execute(
+        select(RepositoryIngestion)
+        .where(RepositoryIngestion.repository_id == repository_id)
+        .order_by(RepositoryIngestion.created_at.desc())
+    )
+
+    return result.scalars().all()
+
+@router.post(
+     "/repositories/{repository_id}/ingestions/{ingestion_id}/graph-sync",
+     response_model=dict[str, int]
+
+)
+async def sync_repository_ingestion_graph_route(
+    repository_id: int,
+    ingestion_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    repository = await get_repository(db,repository_id)
+    if repository is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Repository not found",
+        )
+    result = await db.execute(
+        select(RepositoryIngestion).where(
+            RepositoryIngestion.id == ingestion_id,
+            RepositoryIngestion.repository_id == repository_id
+        )
+    )
+    ingestion = result.scalar_one_or_none()
+    if ingestion is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Ingestion not found for this repository",
+        )
+    if ingestion.status!="completed":
+        raise HTTPException(
+            status_code=409,
+            detail="Only completed ingestions can be synchronized",
+        )
+
+    try:
+         return await sync_ingestion_to_neo4j(db, ingestion_id)
+    except Exception as error:
+        logger.exception(
+            "Graph synchronization failed for repository %s, ingestion %s",
+            repository_id,
+            ingestion_id,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Graph synchronization failed",
+        ) from error
+
+
+
+
+
