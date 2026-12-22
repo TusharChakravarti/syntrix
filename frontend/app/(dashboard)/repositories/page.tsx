@@ -25,12 +25,13 @@ import { IconBrandGithub } from "@tabler/icons-react";
 import { toast } from "sonner";
 
 import {
-  useConnectGitHub,
+ useConnectGitHub,
   useGitHubRepositories,
   useImportRepositories,
   useRepositories,
   useStartIngestion,
   useRepositoryIngestions,
+  useSyncRepositoryGraph,
 } from "@/hooks/use-repositories";
 
 import type {
@@ -407,6 +408,8 @@ export default function RepositoriesPage() {
                   ingestionMutation.isPending &&
                   ingestionMutation.variables?.repositoryId === repository.id
                 }
+                
+                
                 onStart={() => handleIngestion(repository)}
               />
             ))}
@@ -498,6 +501,23 @@ function RepositoryRow({
   onStart: () => void;
 }) {
   const ingestionsQuery = useRepositoryIngestions(repository.id);
+  const syncMutation = useSyncRepositoryGraph();
+
+const handleGraphSync = (ingestionId: number) => {
+  syncMutation.mutate(
+    { repositoryId: repository.id, ingestionId },
+    {
+      onSuccess: () =>
+        toast.success(`Graph synchronized · Ingestion #${ingestionId}`),
+      onError: (error) =>
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Graph synchronization failed",
+        ),
+    },
+  );
+};
 
   const ingestions = ingestionsQuery.data ?? [];
   const latestIngestion = ingestions[0];
@@ -665,6 +685,25 @@ function RepositoryRow({
                   </span>
                 </div>
 
+                          {ingestion.status === "completed" && (
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => handleGraphSync(ingestion.id)}
+                disabled={syncMutation.isPending}
+                className="inline-flex h-8 items-center gap-2 rounded-lg border border-blue-400/20 bg-blue-400/[0.07] px-3 text-[10px] font-medium text-blue-300 transition hover:bg-blue-400/[0.13] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {syncMutation.isPending &&
+                syncMutation.variables?.ingestionId === ingestion.id ? (
+                  <LoaderCircle size={12} className="animate-spin" />
+                ) : (
+                  <Workflow size={12} />
+                )}
+                Sync graph
+              </button>
+            </div>
+          )}
+
                 <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
                     <p className="text-[9px] text-slate-600">Branch</p>
@@ -686,6 +725,38 @@ function RepositoryRow({
                       {ingestion.failed_files}
                     </p>
                   </div>
+
+                  {syncMutation.isSuccess &&
+                syncMutation.variables?.ingestionId === ingestion.id &&
+                syncMutation.data && (
+                  <div className="mt-3 rounded-lg border border-emerald-500/15 bg-emerald-500/[0.05] p-3">
+                    <p className="text-[10px] font-semibold text-emerald-300">
+                      Graph synchronized successfully
+                    </p>
+
+                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {[
+                        ["Files", syncMutation.data.files],
+                        ["Classes", syncMutation.data.classes],
+                        ["Methods", syncMutation.data.methods],
+                        ["Functions", syncMutation.data.functions],
+                        ["Calls created", syncMutation.data.calls_created],
+                        ["Imports created", syncMutation.data.imports_created],
+                        ["Inheritance created", syncMutation.data.inheritances_created],
+                        ["Missing call endpoints", syncMutation.data.missing_call_endpoints],
+                      ].map(([label, value]) => (
+                        <div key={label}>
+                          <p className="text-[9px] text-slate-500">{label}</p>
+                          <p className="mt-1 text-sm font-semibold text-slate-200">
+                            {value}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+
 
                   <div>
                     <p className="text-[9px] text-slate-600">Completed</p>
