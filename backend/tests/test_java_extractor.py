@@ -256,3 +256,29 @@ def test_syntax_errors_are_reported():
 
     assert result["has_syntax_errors"] is True
     assert len(result["syntax_errors"]) > 0
+
+def test_field_initializer_constructor_call_has_no_function_caller():
+    source = """
+    package example;
+
+    class CrashController {}
+
+    class CrashControllerTests {
+        final CrashController testee = new CrashController();
+    }
+    """
+
+    extracted = parse_java_source(
+        source,
+        "CrashControllerTests.java",
+    )
+
+    constructor_call = next(
+        call
+        for call in extracted["function_calls"]
+        if call["call_type"] == "constructor"
+        and call["function"] == "CrashController"
+    )
+
+    assert constructor_call["caller"] is None
+    assert constructor_call["caller_scope"] == "field_initializer"

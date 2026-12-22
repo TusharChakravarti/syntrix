@@ -798,6 +798,40 @@ def _enclosing_caller(
     return None
 
 
+
+def _call_scope(node: Any) -> str:
+    """Classify the execution scope containing a Java call."""
+    current = node.parent
+
+    while current is not None:
+        if current.type in {
+            "method_declaration",
+            "constructor_declaration",
+            "compact_constructor_declaration",
+            "lambda_expression",
+        }:
+            return "function"
+
+        if current.type == "field_declaration":
+            return "field_initializer"
+
+        if current.type in {
+            "static_initializer",
+            "instance_initializer",
+        }:
+            return "initializer_block"
+
+        if current.type in {
+            "class_declaration",
+            "interface_declaration",
+            "enum_declaration",
+            "record_declaration",
+        }:
+            return "class_scope"
+
+        current = current.parent
+
+    return "module_scope"
 def _extract_calls(
     root: Any,
     package: str,
@@ -826,6 +860,7 @@ def _extract_calls(
                     package,
                     source_bytes,
                 ),
+                "caller_scope": _call_scope(node),
                 "line": node.start_point.row + 1,
                 "start_byte": node.start_byte,
                 "end_byte": node.end_byte,
@@ -851,6 +886,7 @@ def _extract_calls(
                     package,
                     source_bytes,
                 ),
+                "caller_scope": _call_scope(node),
                 "line": node.start_point.row + 1,
                 "start_byte": node.start_byte,
                 "end_byte": node.end_byte,

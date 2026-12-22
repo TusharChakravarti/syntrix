@@ -127,3 +127,49 @@ export function useRepositoryIngestions(repositoryId: number) {
     },
   });
 }
+
+export type GraphSyncResult = {
+  repositories: number;
+  ingestions: number;
+  files: number;
+  classes: number;
+  functions: number;
+  methods: number;
+  total_calls: number;
+  resolved_calls: number;
+  non_resolved_calls: number;
+  calls_created: number;
+  missing_call_endpoints: number;
+  total_imports: number;
+  resolved_imports: number;
+  unresolved_imports: number;
+  ambiguous_imports: number;
+  external_imports: number;
+  imports_created: number;
+  missing_import_endpoints: number;
+  total_inheritance_candidates: number;
+  resolved_inheritances: number;
+  unresolved_inheritances: number;
+  ambiguous_inheritances: number;
+  inheritances_created: number;
+  missing_inheritance_endpoints: number;
+};
+
+export function useSyncRepositoryGraph() {
+  return useMutation({
+    mutationFn: ({
+      repositoryId,
+      ingestionId,
+    }: {
+      repositoryId: number;
+      ingestionId: number;
+    }) =>
+      apiRequest<GraphSyncResult>(
+        `/repositories/${repositoryId}/ingestions/${ingestionId}/graph-sync`,
+        {
+          method: "POST",
+        },
+      ),
+  });
+}
+

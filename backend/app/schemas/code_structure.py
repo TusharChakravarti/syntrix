@@ -145,7 +145,7 @@ class FunctionCallInfo(BaseModel):
     call_type: str = "unknown"
     expression: Optional[str] = None
     caller: Optional[str] = None
-
+    caller_scope: str | None = None
     arg_count: Optional[int] = None
     arg_hints: list[dict[str, Any]] = Field(default_factory=list)
     receiver_chain: list[dict[str, Any]] = Field(default_factory=list)

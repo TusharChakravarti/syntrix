@@ -5,6 +5,8 @@ import json
 from datetime import datetime
 from typing import Any
 
+import logging
+
 from neo4j import AsyncManagedTransaction
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,8 +25,12 @@ from app.services.dependency_resolver.symbol_index import build_symbol_index
 from app.services.dependency_resolver.import_resolver import resolve_imports
 from app.services.dependency_resolver.call_resolver import resolve_calls
 
+import logging
+
 BATCH_SIZE = 500
 
+
+logger = logging.getLogger(__name__)
 
 def _isoformat(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
@@ -529,7 +535,11 @@ def _build_persisted_function_lookup(
                 continue
 
             start_byte = function.get("start_byte")
-            position = start_byte or index
+            position = (
+                start_byte
+                if start_byte is not None
+                else index
+            )
 
             graph_id = (
                 f"file:{file_id}:function:module:"
@@ -559,7 +569,11 @@ def _build_persisted_function_lookup(
                 continue
 
             class_start_byte = class_data.get("start_byte")
-            class_position = class_start_byte or class_index
+            class_position = (
+                class_start_byte
+                if class_start_byte is not None
+                else class_index
+            )
 
             class_graph_id = (
                 f"file:{file_id}:class:"
@@ -580,7 +594,11 @@ def _build_persisted_function_lookup(
                     continue
 
                 method_start_byte = method.get("start_byte")
-                method_position = method_start_byte or method_index
+                method_position = (
+                            method_start_byte
+                            if method_start_byte is not None
+                            else method_index
+                        )
 
                 method_graph_id = (
                     f"file:{file_id}:function:"
@@ -597,6 +615,107 @@ def _build_persisted_function_lookup(
                 )
 
     return lookup
+
+
+
+def _build_persisted_class_lookup(
+    files: list[Any],
+) -> dict[tuple[str, str, int | None, str | None], list[str]]:
+    """
+    Build an exact lookup for Class nodes persisted in Neo4j.
+
+    Only direct classes are included because those are the classes
+    currently persisted by _build_file_graph_payload().
+    """
+    lookup: dict[
+        tuple[str, str, int | None, str | None],
+        list[str],
+    ] = {}
+
+    for file in files:
+        file_id = _get_value(file, "id")
+        raw_path = _get_value(file, "file_path")
+
+        if file_id is None or not raw_path:
+            continue
+
+        file_path = normalize_file_path(str(raw_path))
+        structure = _as_dict(_get_value(file, "structure", {}))
+
+        for index, raw_class in enumerate(
+            _as_list(structure.get("classes"))
+        ):
+            class_data = _as_dict(raw_class)
+
+            name = class_data.get("name")
+            qualified_name = class_data.get("qualified_name") or name
+
+            if not qualified_name:
+                continue
+
+            start_byte = class_data.get("start_byte")
+            position = (
+                start_byte
+                if start_byte is not None
+                else index
+            )
+
+            graph_id = (
+                f"file:{file_id}:class:"
+                f"{qualified_name}:{position}"
+            )
+
+            key = (
+                file_path,
+                str(qualified_name),
+                start_byte,
+                None,
+            )
+
+            lookup.setdefault(key, []).append(graph_id)
+
+    return lookup
+
+
+def _find_class_graph_id(
+    symbol: Any,
+    lookup: dict[
+        tuple[str, str, int | None, str | None],
+        list[str],
+    ],
+) -> str | None:
+    """Resolve a class symbol to its exact persisted Neo4j graph ID."""
+    if symbol is None:
+        return None
+
+    if _symbol_value(symbol, "kind") != "class":
+        return None
+
+    raw_path = _symbol_value(symbol, "file_path")
+    qualified_name = _symbol_value(symbol, "qualified_name")
+    start_byte = _symbol_value(symbol, "start_byte")
+    parent_qualified_name = _symbol_value(
+        symbol,
+        "parent_qualified_name",
+    )
+
+    if not raw_path or not qualified_name:
+        return None
+
+    key = (
+        normalize_file_path(str(raw_path)),
+        str(qualified_name),
+        start_byte,
+        parent_qualified_name,
+    )
+
+    matches = lookup.get(key, [])
+
+    # Do not guess when declarations are duplicated or ambiguous.
+    if len(matches) != 1:
+        return None
+
+    return matches[0]
 
 
 def _find_function_graph_id(
@@ -646,12 +765,17 @@ def _find_function_graph_id(
     return matches[0]
 
 
+
 def _build_call_relationship_rows(
     *,
     ingestion_id: int,
     repository_id: int,
     call_index: Any,
     function_lookup: dict[
+        tuple[str, str, int | None, str | None],
+        list[str],
+    ],
+    class_lookup: dict[
         tuple[str, str, int | None, str | None],
         list[str],
     ],
@@ -667,6 +791,11 @@ def _build_call_relationship_rows(
             + call_index.external_count
         ),
         "missing_call_endpoints": 0,
+        "missing_callers": 0,
+        "missing_targets": 0,
+        "missing_source_files": 0,
+        "function_targets": 0,
+        "class_targets": 0,
     }
 
     for resolution in call_index.resolutions:
@@ -677,21 +806,88 @@ def _build_call_relationship_rows(
             resolution.caller_symbol,
             function_lookup,
         )
+
         target_graph_id = _find_function_graph_id(
             resolution.target_symbol,
             function_lookup,
         )
 
+        target_node_label = "Function"
+
+        # Class targets are accepted only for confirmed constructor calls.
+        if (
+            target_graph_id is None
+            and resolution.call_type == "constructor"
+        ):
+            target_graph_id = _find_class_graph_id(
+                resolution.target_symbol,
+                class_lookup,
+            )
+
+            if target_graph_id is not None:
+                target_node_label = "Class"
+
         source_path = normalize_file_path(resolution.source_file)
         source_file_id = file_id_by_path.get(source_path)
 
-        if (
-            caller_graph_id is None
-            or target_graph_id is None
-            or source_file_id is None
-        ):
-            stats["missing_call_endpoints"] += 1
-            continue
+        missing = False
+
+        if caller_graph_id is None:
+            stats["missing_callers"] += 1
+            missing = True
+            print(
+    "\nMISSING CALLER:",
+    {
+        "caller_symbol": resolution.caller_symbol,
+        "source_file": resolution.source_file,
+        "target_symbol": resolution.target_symbol,
+        "line": resolution.line,
+    },
+    flush=True,
+)
+
+        if target_graph_id is None:
+            stats["missing_targets"] += 1
+            missing = True
+
+        if source_file_id is None:
+            stats["missing_source_files"] += 1
+            missing = True
+
+        if missing:
+                stats["missing_call_endpoints"] += 1
+
+                logger.warning(
+    "Skipping CALLS relationship: "
+    "caller_graph_id=%s, "
+    "target_graph_id=%s, "
+    "source_file_id=%s, "
+    "source_path=%s, "
+    "target_symbol=%s, "
+    "call_type=%s, "
+    "line=%s, "
+    "caller_symbol=%s, "
+    "caller_file=%s, "
+    "caller_name=%s",
+    caller_graph_id,
+    target_graph_id,
+    source_file_id,
+    source_path,
+    resolution.target_symbol,
+    resolution.call_type,
+    resolution.line,
+    resolution.caller_symbol,
+    resolution.source_file,
+    getattr(resolution, "caller_name", None),
+)
+
+
+                continue
+
+        if target_node_label == "Class":
+            stats["class_targets"] += 1
+        else:
+            stats["function_targets"] += 1
 
         identity = {
             "ingestion_id": ingestion_id,
@@ -712,34 +908,34 @@ def _build_call_relationship_rows(
             ).encode("utf-8")
         ).hexdigest()
 
-        rows.append(
-            {
-                "caller_graph_id": caller_graph_id,
-                "target_graph_id": target_graph_id,
+        rows.append({
+            "caller_graph_id": caller_graph_id,
+            "target_graph_id": target_graph_id,
+            "target_node_label": target_node_label,
+            "call_site_id": call_site_id,
+            "properties": {
                 "call_site_id": call_site_id,
-                "properties": {
-                    "call_site_id": call_site_id,
-                    "ingestion_id": ingestion_id,
-                    "repository_id": repository_id,
-                    "source_file_id": source_file_id,
-                    "source_file": source_path,
-                    "target_file": (
-                        normalize_file_path(resolution.target_file)
-                        if resolution.target_file
-                        else None
-                    ),
-                    "caller_name": resolution.caller_name,
-                    "function_name": resolution.function_name,
-                    "line": resolution.line,
-                    "start_byte": resolution.start_byte,
-                    "end_byte": resolution.end_byte,
-                    "object_name": resolution.object_name,
-                    "call_type": resolution.call_type,
-                    "expression": resolution.expression,
-                    "status": "resolved",
-                },
-            }
-        )
+                "ingestion_id": ingestion_id,
+                "repository_id": repository_id,
+                "source_file_id": source_file_id,
+                "source_file": source_path,
+                "target_file": (
+                    normalize_file_path(resolution.target_file)
+                    if resolution.target_file
+                    else None
+                ),
+                "caller_name": resolution.caller_name,
+                "function_name": resolution.function_name,
+                "line": resolution.line,
+                "start_byte": resolution.start_byte,
+                "end_byte": resolution.end_byte,
+                "object_name": resolution.object_name,
+                "call_type": resolution.call_type,
+                "expression": resolution.expression,
+                "target_node_label": target_node_label,
+                "status": "resolved",
+            },
+        })
 
     return rows, stats
 
@@ -854,6 +1050,13 @@ def _build_import_relationship_rows(
         for file in files
     }
 
+    language_by_path = {
+        normalize_file_path(str(_get_value(file, "file_path"))):
+        str(_get_value(file, "language") or "").lower()
+        for file in files
+    }
+
+
     file_paths = set(file_id_by_path)
     relationships: dict[str, dict[str, Any]] = {}
 
@@ -926,7 +1129,8 @@ def _build_import_relationship_rows(
                 "start_line": resolution.start_line,
                 "end_line": resolution.end_line,
                 "status": "resolved",
-                "language": "javascript_or_typescript",
+                 "status": "resolved",
+                "language": language_by_path.get(source_path) or "unknown",
             },
         }
 
@@ -1367,7 +1571,10 @@ async def _sync_call_relationships(
             UNWIND $rows AS row
 
             MATCH (caller:Function {graph_id: row.caller_graph_id})
-            MATCH (target:Function {graph_id: row.target_graph_id})
+            MATCH (target {graph_id: row.target_graph_id})
+            WHERE target:Function OR target:Class
+
+          
 
             MERGE (caller)-[r:CALLS {
                 call_site_id: row.call_site_id
@@ -1482,6 +1689,9 @@ async def sync_ingestion_to_neo4j(
     function_lookup = _build_persisted_function_lookup(
         ingestion_record.files
     )
+    class_lookup = _build_persisted_class_lookup(
+    ingestion_record.files
+)
 
     file_id_by_path = {
         normalize_file_path(file.file_path): file.id
@@ -1489,12 +1699,13 @@ async def sync_ingestion_to_neo4j(
     }
 
     call_rows, call_stats = _build_call_relationship_rows(
-        ingestion_id=ingestion_record.id,
-        repository_id=ingestion_record.repository_id,
-        call_index=call_index,
-        function_lookup=function_lookup,
-        file_id_by_path=file_id_by_path,
-    )
+    ingestion_id=ingestion_record.id,
+    repository_id=ingestion_record.repository_id,
+    call_index=call_index,
+    function_lookup=function_lookup,
+    class_lookup=class_lookup,
+    file_id_by_path=file_id_by_path,
+)
 
     call_batches = [
         call_rows[index:index + BATCH_SIZE]
@@ -1507,6 +1718,10 @@ async def sync_ingestion_to_neo4j(
             _sync_call_relationships,
             ingestion_record.id,
             call_batches,
+        )
+        missing_neo4j_endpoints = max(
+            len(call_rows) - calls_created,
+            0,
         )
 
     # Replace only this ingestion's IMPORTS relationships.
@@ -1562,6 +1777,13 @@ async def sync_ingestion_to_neo4j(
         "external_imports": import_stats["external_imports"],
         "imports_created": imports_created,
         "missing_import_endpoints": import_stats["missing_import_endpoints"],
+        "missing_callers": call_stats["missing_callers"],
+        "missing_targets": call_stats["missing_targets"],
+        "missing_source_files": call_stats["missing_source_files"],
+        "function_targets": call_stats["function_targets"],
+        "class_targets": call_stats["class_targets"],
+        "call_rows_built": len(call_rows),
+        "missing_neo4j_endpoints": missing_neo4j_endpoints,
 
         "total_inheritance_candidates": inheritance_stats[
             "total_inheritance_candidates"

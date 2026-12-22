@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 MAX_IMPACT_DEPTH = 3
 
 IMPACT_QUERY = """
+
 MATCH (target:Function {
     graph_id: $graph_id,
     repository_id: $repository_id,
@@ -26,7 +27,8 @@ WHERE
     OR (
         all(
             n IN nodes(p)
-            WHERE n.repository_id = $repository_id
+            WHERE n:Function
+              AND n.repository_id = $repository_id
               AND n.ingestion_id = $ingestion_id
         )
         AND all(
@@ -41,6 +43,7 @@ RETURN
     properties(target) AS target,
     [n IN nodes(p) | properties(n)] AS path_nodes,
     [r IN relationships(p) | properties(r)] AS path_relationships
+
 """
 
 
