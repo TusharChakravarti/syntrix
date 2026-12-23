@@ -1,4 +1,4 @@
-
+# testing graph ingestion
 from types import SimpleNamespace
 
 from app.services.graph_ingestion import (
@@ -70,3 +70,4 @@ def test_java_import_relationship_uses_source_file_language():
     assert properties["imported_name"] == "BaseEntity"
     assert properties["local_name"] == "BaseEntity"
     assert properties["start_line"] == 20
+    
