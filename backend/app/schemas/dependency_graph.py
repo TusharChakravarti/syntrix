@@ -48,3 +48,9 @@ class DependencyGraphNeighborsResponse(BaseModel):
     total_edges: int
     returned_edges: int
     has_more: bool
+
+
+class DependencyGraphDeclarationResponse(BaseModel):
+    repository_id: int
+    ingestion_id: int
+    declarations: list[DependencyGraphNode] = Field(default_factory=list)

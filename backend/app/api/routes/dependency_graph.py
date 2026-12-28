@@ -8,13 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.models.repository_ingestion import RepositoryIngestion
 from app.models.repository import Repository
-from app.schemas.dependency_graph import DependencyGraphResponse,DependencyGraphNeighborsResponse
+from app.schemas.dependency_graph import (
+    DependencyGraphResponse,
+    DependencyGraphNeighborsResponse,
+    DependencyGraphDeclarationResponse,
+)
 from app.services.dependency_graph import (
     DEFAULT_NODE_TYPES,
     DEFAULT_RELATIONSHIP_TYPES,
     get_dependency_graph,
+     get_dependency_graph_declarations
 )
-from fastapi import HTTPException, Query
+
 
 from app.services.dependency_graph_neighbors import (
     get_dependency_graph_neighbors,
@@ -156,4 +161,72 @@ async def get_graph_neighbors(
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve graph neighbors",
+        ) from exc
+
+@router.get(
+    "/repositories/{repository_id}/ingestions/{ingestion_id}/graph/declarations",
+    response_model=DependencyGraphDeclarationResponse,
+)
+async def get_repository_graph_declarations(
+    repository_id: int,
+    ingestion_id: int,
+    file_path: str = Query(min_length=1),
+    symbol_name: str = Query(min_length=1),
+    db: AsyncSession = Depends(get_db),
+):
+    repository = await get_repository(db, repository_id)
+
+    if repository is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Repository not found",
+        )
+
+    ingestion_result = await db.execute(
+        select(RepositoryIngestion).where(
+            RepositoryIngestion.id == ingestion_id,
+            RepositoryIngestion.repository_id == repository_id,
+        )
+    )
+
+    ingestion = ingestion_result.scalar_one_or_none()
+
+    if ingestion is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Ingestion not found for this repository",
+        )
+
+    try:
+        result = await get_dependency_graph_declarations(
+            repository_id=repository_id,
+            ingestion_id=ingestion_id,
+            file_path=file_path,
+            symbol_name=symbol_name,
+        )
+
+        if not result["declarations"]:
+            raise HTTPException(
+                status_code=404,
+                detail="Declaration not found in the specified file",
+            )
+
+        return result
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception(
+            "Graph declaration lookup failed: "
+            "repository_id=%s ingestion_id=%s file_path=%s symbol_name=%s",
+            repository_id,
+            ingestion_id,
+            file_path,
+            symbol_name,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Declaration lookup failed. Check backend logs.",
         ) from exc
