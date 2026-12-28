@@ -72,6 +72,12 @@ export type ImpactResponse = {
   call_chains?: Array<Record<string, unknown>>;
 };
 
+export type GraphDeclarationResponse = {
+  repository_id: number;
+  ingestion_id: number;
+  declarations: GraphNode[];
+};
+
 type GraphOptions = {
   offset?: number;
   limit?: number;
@@ -151,5 +157,22 @@ export function getFunctionImpact(
     `/repositories/${repositoryId}/ingestions/${ingestionId}/impact/${encodeURIComponent(
       graphId,
     )}`,
+  );
+}
+
+
+export function getGraphDeclarations(
+  repositoryId: number,
+  ingestionId: number,
+  filePath: string,
+  symbolName: string,
+) {
+  const params = new URLSearchParams({
+    file_path: filePath,
+    symbol_name: symbolName,
+  });
+
+  return apiRequest<GraphDeclarationResponse>(
+    `/repositories/${repositoryId}/ingestions/${ingestionId}/graph/declarations?${params.toString()}`,
   );
 }
