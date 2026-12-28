@@ -128,7 +128,30 @@ RETURN
     properties(r) AS properties
 ORDER BY relationship_type, source_id, target_id
 """
+FETCH_DECLARATIONS_QUERY = """
+MATCH (n)
+WHERE
+    (n:Class OR n:Function)
+    AND n.repository_id = $repository_id
+    AND n.ingestion_id = $ingestion_id
+    AND n.name = $symbol_name
 
+MATCH (f:File)
+WHERE
+    f.id = n.file_id
+    AND f.repository_id = $repository_id
+    AND f.ingestion_id = $ingestion_id
+    AND f.file_path = $file_path
+
+RETURN
+    properties(n) AS properties,
+    labels(n) AS node_labels,
+    f.file_path AS file_path
+
+ORDER BY
+    CASE WHEN n:Class THEN 0 ELSE 1 END,
+    n.graph_id
+"""
 
 def _node_id(properties: dict[str, Any], labels: list[str]) -> str:
     if "File" in labels:
@@ -322,4 +345,89 @@ async def get_dependency_graph(
             selected_relationship_types,
             offset,
             limit,
+        )
+
+async def get_dependency_graph_declarations(
+    repository_id: int,
+    ingestion_id: int,
+    file_path: str,
+    symbol_name: str,
+) -> dict[str, Any]:
+    driver = get_neo4j_driver()
+
+    async with driver.session() as session:
+        result = await session.run(
+            FETCH_DECLARATIONS_QUERY,
+            repository_id=repository_id,
+            ingestion_id=ingestion_id,
+            file_path=file_path,
+            symbol_name=symbol_name,
+        )
+
+        records = await result.data()
+
+    declarations = [
+        _build_node(
+            properties=record["properties"],
+            labels=record["node_labels"],
+            file_path=record["file_path"],
+        )
+        for record in records
+    ]
+
+    return {
+        "repository_id": repository_id,
+        "ingestion_id": ingestion_id,
+        "declarations": declarations,
+    }
+
+
+async def _fetch_dependency_graph_declarations(
+    tx: AsyncManagedTransaction,
+    repository_id: int,
+    ingestion_id: int,
+    file_path: str,
+    symbol_name: str,
+) -> dict[str, Any]:
+    result = await tx.run(
+        FETCH_DECLARATIONS_QUERY,
+        repository_id=repository_id,
+        ingestion_id=ingestion_id,
+        file_path=file_path,
+        symbol_name=symbol_name,
+    )
+
+    records = await result.data()
+
+    declarations = [
+        _build_node(
+            properties=record["properties"],
+            labels=record["node_labels"],
+            file_path=record["file_path"],
+        )
+        for record in records
+    ]
+
+    return {
+        "repository_id": repository_id,
+        "ingestion_id": ingestion_id,
+        "declarations": declarations,
+    }
+
+
+async def get_dependency_graph_declarations(
+    repository_id: int,
+    ingestion_id: int,
+    file_path: str,
+    symbol_name: str,
+) -> dict[str, Any]:
+    driver = get_neo4j_driver()
+
+    async with driver.session() as session:
+        return await session.execute_read(
+            _fetch_dependency_graph_declarations,
+            repository_id,
+            ingestion_id,
+            file_path,
+            symbol_name,
         )
