@@ -146,6 +146,7 @@ async def test_successful_repository_ingestion(
             "language": "python",
             "size": 500,
             "structure": {"functions": [], "classes": []},
+              "source_code": "def main():\n    print('Hello')\n",
         },
         {
             "path": "app/utils.py",
@@ -153,7 +154,8 @@ async def test_successful_repository_ingestion(
             "language": "python",
             "size": 300,
             "structure": {"functions": [], "classes": []},
-        },
+              "source_code": "def helper():\n    return True\n",
+        },  
     ]
 
     extraction_mock = AsyncMock(
@@ -222,6 +224,7 @@ async def test_partial_extraction_failure(
             "language": "python",
             "size": 500,
             "structure": {"functions": [], "classes": []},
+            "source_code": "print('Hello')\n"
         }
     ]
 

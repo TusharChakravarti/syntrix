@@ -1,7 +1,7 @@
 
 from datetime import datetime
 from typing import Any, TYPE_CHECKING
-
+from sqlalchemy import Text
 from sqlalchemy import (
     String,
     Integer,
@@ -17,6 +17,8 @@ from app.models.base import Base
 
 if TYPE_CHECKING:
     from app.models.repository_ingestion import RepositoryIngestion
+    from app.models.code_symbol import CodeSymbol
+    from app.models.code_chunk import CodeChunk
 
 
 class RepositoryFile(Base):
@@ -58,6 +60,11 @@ class RepositoryFile(Base):
         nullable=False,
     )
 
+    source_code: Mapped[str | None] = mapped_column(
+    Text,
+    nullable=True,
+    )
+
     structure: Mapped[dict[str, Any]] = mapped_column(
         JSON,
         nullable=False,
@@ -71,4 +78,14 @@ class RepositoryFile(Base):
 
     ingestion: Mapped["RepositoryIngestion"] = relationship(
         back_populates="files",
+    )
+
+    code_symbols: Mapped[list["CodeSymbol"]] = relationship(
+        back_populates="file",
+        cascade="all, delete-orphan",
+    )
+
+    code_chunks: Mapped[list["CodeChunk"]] = relationship(
+        back_populates="file",
+        cascade="all, delete-orphan",
     )
