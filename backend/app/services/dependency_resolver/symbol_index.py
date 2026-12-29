@@ -220,17 +220,20 @@ def _index_function(
 
     if not name or not qualified_name:
         return
+    declaration_type = str(data.get("type") or "function").lower()
 
     _add_symbol(
         index,
         name=name,
         qualified_name=qualified_name,
-        kind="function",
+        kind=declaration_type,
         file_path=file_path,
         data=data,
         parent_qualified_name=parent_qualified_name,
         is_top_level=is_top_level,
     )
+
+    
 
     for nested_function in data.get("nested_functions") or []:
         _index_function(

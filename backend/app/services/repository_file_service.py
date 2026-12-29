@@ -205,6 +205,7 @@ async def extract_repository_files(
                 "sha": file["sha"],
                 "language": file["language"],
                 "size": file["size"],
+                "source_code": source_code,
                 "structure": code_structure,
             })
 

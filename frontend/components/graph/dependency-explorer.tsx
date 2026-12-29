@@ -54,6 +54,7 @@ import {
   getDependencyGraph,
   getNodeNeighbors,
   getFunctionImpact,
+  getGraphDeclarations,
   type GraphNode,
   type GraphEdge,
   type Repository,
@@ -434,15 +435,21 @@ function ImpactDetails({
   );
 }
 
+
 function NodeInspector({
   node,
   repositoryId,
   ingestionId,
+  repositoryUrl,
+  commitSha,
 }: {
   node: ExplorerNode | undefined;
   repositoryId: number;
   ingestionId: number;
+  repositoryUrl?: string;
+  commitSha?: string | null;
 }) {
+
   if (!node) {
     return (
       <div className="flex h-full flex-col items-center justify-center px-5 text-center">
@@ -462,6 +469,16 @@ function NodeInspector({
 
   const original = node.data.original;
   const data = original.data;
+  const filePath =
+  typeof data.file_path === "string"
+    ? data.file_path
+    : undefined;
+
+const githubUrl = buildGitHubSourceUrl(
+  repositoryUrl,
+  commitSha,
+  filePath
+);
   const isFunction =
     original.type === "function" || original.type === "method";
 
@@ -494,6 +511,33 @@ function NodeInspector({
             <Code2 size={17} />
           )}
         </div>
+        {filePath && (
+        <div className="mb-4 rounded-lg border border-[#253247] bg-[#111b2a] p-3">
+          <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Source file
+          </div>
+
+          <div className="mb-3 break-all font-mono text-[11px] text-slate-300">
+            {filePath}
+          </div>
+
+    {githubUrl ? (
+      <a
+        href={githubUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs font-medium text-blue-300 transition hover:bg-blue-500/20"
+      >
+        Open file on GitHub
+        <ExternalLink size={12} />
+      </a>
+    ) : (
+      <div className="text-[10px] text-slate-500">
+        GitHub link unavailable. Check repository and commit metadata.
+      </div>
+    )}
+  </div>
+)}
 
         <div className="min-w-0">
           <div className="truncate text-sm font-semibold text-slate-100">
@@ -565,12 +609,16 @@ function RelationshipInspector({
   edge,
   graphNodes,
   repositoryUrl,
-  commitSha
+  commitSha,
+  repositoryId,
+  ingestionId,
 }: {
   edge: GraphEdge;
   graphNodes: GraphNode[];
   repositoryUrl?: string;
   commitSha?: string | null;
+  repositoryId: number | null;
+  ingestionId: number | null;
 }) {
   const sourceNode = graphNodes.find(
     (node) => node.id === edge.source,
@@ -587,40 +635,129 @@ function RelationshipInspector({
 
   const getValue = (key: string): unknown => metadata[key];
 
+
+  const getNodeFilePath = (node: GraphNode | undefined): string | undefined => {
+    if (!node) return undefined;
+
+    const data = node.data as Record<string, unknown>;
+
+    const candidates = [
+      data.file_path,
+      data.path,
+      data.source_file,
+      data.filePath,
+    ];
+
+    return candidates.find(
+      (value): value is string =>
+        typeof value === "string" && value.trim().length > 0
+    );
+  };
+
   const sourceFile =
-  typeof getValue("source_file") === "string"
-    ? (getValue("source_file") as string)
-    : undefined;
+    (typeof getValue("source_file") === "string"
+      ? (getValue("source_file") as string)
+      : undefined) ?? getNodeFilePath(sourceNode);
 
-const targetFile =
-  typeof getValue("target_file") === "string"
-    ? (getValue("target_file") as string)
-    : undefined;
-
-const rawSourceLine =
+  const targetFile =
+    (typeof getValue("target_file") === "string"
+      ? (getValue("target_file") as string)
+      : undefined) ?? getNodeFilePath(targetNode);
+    const rawSourceLine =
   edge.type === "CALLS"
     ? getValue("line")
-    : getValue("start_line");
+    : edge.type === "IMPORTS" || edge.type === "INHERITS"
+      ? getValue("start_line")
+      : undefined;
+
+const sourceNodeStartLine =
+  typeof sourceNode?.data?.start_line === "number"
+    ? sourceNode.data.start_line
+    : undefined;
 
 const sourceLine =
   typeof rawSourceLine === "number"
     ? rawSourceLine
     : typeof rawSourceLine === "string" && rawSourceLine.trim()
       ? Number(rawSourceLine)
-      : undefined;
+      : sourceNodeStartLine;
+  
 
-const sourceUrl = buildGitHubSourceUrl(
-  repositoryUrl,
-  commitSha,
-  sourceFile,
-  sourceLine
-);
 
-const targetUrl = buildGitHubSourceUrl(
-  repositoryUrl,
-  commitSha,
-  targetFile
-);
+      const importedName =
+  typeof getValue("imported_name") === "string"
+    ? (getValue("imported_name") as string)
+    : undefined;
+
+    const declarationQuery = useQuery({
+  queryKey: [
+    "graph-declarations",
+    repositoryId,
+    ingestionId,
+    targetFile,
+    importedName,
+  ],
+  queryFn: () =>
+    getGraphDeclarations(
+      repositoryId!,
+      ingestionId!,
+      targetFile!,
+      importedName!,
+    ),
+  enabled:
+    edge.type === "IMPORTS" &&
+    repositoryId !== null &&
+    ingestionId !== null &&
+    Boolean(targetFile) &&
+    Boolean(importedName),
+  staleTime: 5 * 60 * 1000,
+});
+
+const resolvedImportedDeclaration =
+  declarationQuery.data?.declarations.find(
+    (declaration) =>
+      (declaration.type === "class" ||
+        declaration.type === "function") &&
+      declaration.data.name === importedName &&
+      declaration.data.file_path === targetFile,
+  );
+
+const importedDeclarationNode =
+  edge.type === "IMPORTS" && importedName
+    ? graphNodes.find(
+        (node) =>
+          (node.type === "class" || node.type === "function") &&
+          node.data.file_path === targetFile &&
+          node.data.name === importedName,
+      )
+    : undefined;
+  
+    const targetStartLine =
+  typeof targetNode?.data?.start_line === "number"
+    ? targetNode.data.start_line
+    : typeof resolvedImportedDeclaration?.data.start_line === "number"
+      ? resolvedImportedDeclaration.data.start_line
+      : typeof importedDeclarationNode?.data?.start_line === "number"
+        ? importedDeclarationNode.data.start_line
+        : undefined;
+
+
+
+      const sourceUrl = buildGitHubSourceUrl(
+        repositoryUrl,
+        commitSha,
+        sourceFile,
+        sourceLine
+      );
+
+      const targetUrl = buildGitHubSourceUrl(
+        repositoryUrl,
+        commitSha,
+        targetFile,
+        targetStartLine
+      );
+
+
 
   const hasValue = (key: string): boolean => {
     const value = getValue(key);
@@ -753,31 +890,45 @@ const targetUrl = buildGitHubSourceUrl(
       )}
     </div>
 
-    <div className="border-t border-[#253247] pt-3">
-      <div className="mb-1 text-[10px] text-slate-500">
-        TARGET FILE
-      </div>
+ <div className="border-t border-[#253247] pt-3">
+  <div className="mb-1 text-[10px] text-slate-500">
+    TARGET FILE
+  </div>
 
-      <div className="mb-2 break-all font-mono text-[11px] text-slate-300">
-        {targetFile ?? "Target file unavailable"}
-      </div>
+  <div className="mb-2 break-all font-mono text-[11px] text-slate-300">
+    {targetFile ?? "Target file unavailable"}
+  </div>
 
-      {targetUrl ? (
-        <a
-          href={targetUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-md border border-[#2a3a50] px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-[#1a2638]"
-        >
-          Open target on GitHub
-          <ExternalLink size={12} />
-        </a>
-      ) : (
-        <div className="text-[10px] text-slate-500">
-          Target link unavailable. Check repository, commit, and file metadata.
-        </div>
-      )}
+  {/* Declaration lookup status */}
+  {edge.type === "IMPORTS" && declarationQuery.isFetching && (
+    <div className="mb-2 text-[10px] text-blue-400">
+      Resolving imported declaration...
     </div>
+  )}
+
+  {edge.type === "IMPORTS" && declarationQuery.isError && (
+    <div className="mb-2 text-[10px] text-amber-400">
+      Declaration metadata could not be resolved.
+    </div>
+  )}
+
+  {targetUrl ? (
+    <a
+      href={targetUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-2 rounded-md border border-[#2a3a50] px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-[#1a2638]"
+    >
+      Open target on GitHub
+      {targetStartLine ? ` · Line ${targetStartLine}` : ""}
+      <ExternalLink size={12} />
+    </a>
+  ) : (
+    <div className="text-[10px] text-slate-500">
+      Target link unavailable. Check repository, commit, and file metadata.
+    </div>
+  )}
+</div>
   </div>
 </div>
 
@@ -1693,17 +1844,21 @@ return layoutGraphNodes(combined);
   </div>
 
   {selectedRelationship ? (
-    <RelationshipInspector
-      edge={selectedRelationship}
-      graphNodes={nodes.map((node) => node.data.original)}
-      repositoryUrl={selectedRepository?.html_url}
-      commitSha={selectedIngestion?.commit_sha}
-    />
+ <RelationshipInspector
+  edge={selectedRelationship}
+  graphNodes={nodes.map((node) => node.data.original)}
+  repositoryUrl={selectedRepository?.html_url}
+  commitSha={selectedIngestion?.commit_sha}
+  repositoryId={repositoryId}
+  ingestionId={ingestionId}
+/>
   ) : (
     <NodeInspector
-      node={selectedNode}
-      repositoryId={repositoryId!}
-      ingestionId={ingestionId}
+     node={selectedNode}
+    repositoryId={repositoryId!}
+    ingestionId={ingestionId}
+    repositoryUrl={selectedRepository?.html_url}
+    commitSha={selectedIngestion?.commit_sha}
     />
   )}
 </aside>

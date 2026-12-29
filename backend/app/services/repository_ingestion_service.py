@@ -116,6 +116,7 @@ async def ingest_repository(
                     blob_sha=file_data["sha"],
                     language=file_data["language"],
                     file_size=file_data["size"],
+                    source_code=file_data["source_code"],
                     structure=jsonable_encoder(file_data["structure"]),
                 )
                 for file_data in batch
