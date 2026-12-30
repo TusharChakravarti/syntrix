@@ -18,7 +18,7 @@ from app.models.base import Base
 if TYPE_CHECKING:
     from app.models.code_chunk import CodeChunk
 
-EMBEDDING_DIMENSION = 384
+EMBEDDING_DIMENSION = 1024
 
 class CodeEmbedding(Base):
     __tablename__ = "code_embeddings"
