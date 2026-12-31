@@ -1,12 +1,19 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    build:
+      context: ./docker/postgres/pg_textsearch
+      dockerfile: Dockerfile
+    image: syntrix-postgres:pg17-bm25
     container_name: syntrix-postgres
     restart: unless-stopped
     environment:
-       POSTGRES_USER: syntrix
-       POSTGRES_PASSWORD: syntrix_dev_password
-       POSTGRES_DB: syntrix
+      POSTGRES_USER: syntrix
+      POSTGRES_PASSWORD: syntrix1_password123
+      POSTGRES_DB: syntrix
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_textsearch
     ports:
       - "5432:5432"
     volumes:
