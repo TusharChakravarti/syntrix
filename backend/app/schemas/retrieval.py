@@ -1,5 +1,6 @@
 
 from pydantic import BaseModel, Field
+from typing import Any
 
 
 class SemanticSearchResult(BaseModel):
@@ -108,5 +109,63 @@ class HybridSearchResponse(BaseModel):
     final_top_k: int
 
     results: list[HybridSearchResult] = Field(
+        default_factory=list
+    )
+
+
+class GraphNeighborContext(BaseModel):
+    node_type: str
+    graph_id: str | None = None
+    node_id: int | None = None
+
+    name: str | None = None
+    qualified_name: str | None = None
+    file_path: str | None = None
+
+    start_line: int | None = None
+    end_line: int | None = None
+
+    properties: dict[str, Any] = Field(
+        default_factory=dict
+    )
+
+
+class GraphRelationshipContext(BaseModel):
+    relationship_type: str
+
+    # Whether the relationship points away from or towards
+    # the retrieved declaration.
+    direction: str
+
+    neighbor: GraphNeighborContext
+
+    properties: dict[str, Any] = Field(
+        default_factory=dict
+    )
+
+
+class GraphContext(BaseModel):
+    seed_graph_id: str
+    seed_node_type: str
+
+    relationships_count: int
+
+    relationships: list[GraphRelationshipContext] = Field(
+        default_factory=list
+    )
+
+    truncated: bool = False
+
+
+class GraphEnrichedHybridSearchResult(HybridSearchResult):
+    graph_context: GraphContext | None = None
+
+
+class GraphEnrichedHybridSearchResponse(HybridSearchResponse):
+    graph_enriched_chunks: int
+    graph_nodes_found: int
+    graph_relationships_found: int
+
+    results: list[GraphEnrichedHybridSearchResult] = Field(
         default_factory=list
     )
