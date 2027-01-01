@@ -26,11 +26,41 @@ class Settings(BaseSettings):
     voyage_max_retries: int = 3
 
 
+    # Groq LLM — optional fallback
+    groq_api_key: SecretStr | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_timeout_seconds: int = 45
+    groq_max_retries: int = 2
+
+    groq_fallback_enabled: bool = False
+    groq_fallback_model: str = "qwen/qwen3.8-27b"
+
+    # Google Gemini — primary provider
+    gemini_api_key: SecretStr | None = None
+    gemini_reasoning_model: str = "gemini-3.5-flash"
+    gemini_routine_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: int = 180
+    gemini_max_retries: int = 2
+
+
+    # LangSmith observability
+    langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "syntrix-development"
+
+    # LangSmith observability
+    langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "syntrix-development"
+
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore"
 
     )
+
+
 
 settings = Settings()
