@@ -37,7 +37,7 @@ class Settings(BaseSettings):
 
     # Google Gemini — primary provider
     gemini_api_key: SecretStr | None = None
-    gemini_reasoning_model: str = "gemini-3.5-flash"
+    gemini_reasoning_model: str = "gemini-helium"
     gemini_routine_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: int = 180
     gemini_max_retries: int = 2

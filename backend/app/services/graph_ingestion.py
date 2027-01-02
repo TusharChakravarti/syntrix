@@ -1,11 +1,10 @@
-
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 from datetime import datetime
 from typing import Any
-
-import logging
 
 from neo4j import AsyncManagedTransaction
 from sqlalchemy import select
@@ -15,22 +14,25 @@ from sqlalchemy.orm import selectinload
 from app.core.neo4j import get_neo4j_driver
 from app.models.repository_ingestion import RepositoryIngestion
 
-import hashlib
-
 from app.services.dependency_resolver.file_index import (
     build_file_index,
     normalize_file_path,
 )
-from app.services.dependency_resolver.symbol_index import build_symbol_index
-from app.services.dependency_resolver.import_resolver import resolve_imports
-from app.services.dependency_resolver.call_resolver import resolve_calls
-
-import logging
+from app.services.dependency_resolver.symbol_index import (
+    build_symbol_index,
+)
+from app.services.dependency_resolver.import_resolver import (
+    resolve_imports,
+)
+from app.services.dependency_resolver.call_resolver import (
+    CALLABLE_KINDS,
+    resolve_calls,
+)
 
 BATCH_SIZE = 500
 
-
 logger = logging.getLogger(__name__)
+
 
 def _isoformat(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
@@ -733,7 +735,7 @@ def _find_function_graph_id(
         return None
 
     kind = _symbol_value(symbol, "kind")
-    if kind != "function":
+    if kind not in CALLABLE_KINDS:
         return None
 
     raw_path = _symbol_value(symbol, "file_path")
@@ -1129,7 +1131,6 @@ def _build_import_relationship_rows(
                 "start_line": resolution.start_line,
                 "end_line": resolution.end_line,
                 "status": "resolved",
-                 "status": "resolved",
                 "language": language_by_path.get(source_path) or "unknown",
             },
         }
@@ -1281,6 +1282,35 @@ def _build_class_graph_lookup(
 
     return by_file_and_name, by_graph_id
 
+def _normalize_inheritance_base_name(base_name: str) -> str:
+    """
+    Remove generic type arguments from an inheritance declaration.
+
+    Examples:
+        JpaRepository<Owner, Integer> -> JpaRepository
+        BaseRepository<Owner, List<Pet>> -> BaseRepository
+        com.example.Base<Owner> -> com.example.Base
+
+    The original declaration is preserved separately.
+    """
+    value = base_name.strip()
+
+    result: list[str] = []
+    generic_depth = 0
+
+    for char in value:
+        if char == "<":
+            generic_depth += 1
+            continue
+
+        if char == ">":
+            generic_depth = max(0, generic_depth - 1)
+            continue
+
+        if generic_depth == 0:
+            result.append(char)
+
+    return "".join(result).strip()
 
 def _build_inheritance_relationship_rows(
     *,
@@ -1299,8 +1329,7 @@ def _build_inheritance_relationship_rows(
             normalize_file_path(resolution.source_file), []
         ).append(resolution)
 
-    # Python imported class bindings are resolved from the extracted
-    # import statements and the actual module file.
+    # Preserve the existing Python import handling.
     file_paths = {
         normalize_file_path(file.file_path)
         for file in files
@@ -1315,6 +1344,7 @@ def _build_inheritance_relationship_rows(
 
         for raw_import in _as_list(structure.get("imports")):
             import_data = _as_dict(raw_import)
+
             module_file, status = _python_module_file(
                 source_path,
                 import_data,
@@ -1327,6 +1357,7 @@ def _build_inheritance_relationship_rows(
             for raw_entry in _as_list(import_data.get("imports")):
                 entry = _as_dict(raw_entry)
                 imported_name = entry.get("name")
+
                 if not imported_name:
                     continue
 
@@ -1348,47 +1379,71 @@ def _build_inheritance_relationship_rows(
         "resolved_inheritances": 0,
         "unresolved_inheritances": 0,
         "ambiguous_inheritances": 0,
+        "external_inheritances": 0,
         "missing_inheritance_endpoints": 0,
     }
 
     for source_graph_id, class_record in classes.items():
-        source_path = class_record["file_path"]
+        source_path = normalize_file_path(class_record["file_path"])
 
-        for base_name in class_record["bases"]:
+        for original_base_name in class_record["bases"]:
             stats["total_inheritance_candidates"] += 1
 
-            if not isinstance(base_name, str) or not base_name.strip():
+            if (
+                not isinstance(original_base_name, str)
+                or not original_base_name.strip()
+            ):
                 stats["unresolved_inheritances"] += 1
                 continue
 
-            base_name = base_name.strip()
+            # Keep the original expression for relationship metadata,
+            # but use its raw type name for symbol resolution.
+            original_base_name = original_base_name.strip()
+            base_name = _normalize_inheritance_base_name(
+                original_base_name
+            )
+
+            if not base_name:
+                stats["unresolved_inheritances"] += 1
+                continue
+
             target_matches: list[str] = []
 
-            # First check declarations in the same file.
+            # 1. Same-file declarations.
             target_matches.extend(
                 class_lookup.get((source_path, base_name), [])
             )
 
-            # Then check imported class bindings, including aliases.
-            if not target_matches:
-                matching_bindings = [
+            # 2. Imported class bindings, including aliases.
+            matching_bindings = [
                 binding
                 for binding in file_imports.get(source_path, [])
-                if _get_value(binding, "status") == "resolved"
-                and (
+                if (
                     _get_value(binding, "local_name") == base_name
                     or _get_value(binding, "imported_name") == base_name
                 )
-                ]
+            ]
+            has_external_binding = any(
+                _get_value(binding, "status") == "external"
+                for binding in matching_bindings
+            )
 
-                for binding in matching_bindings:
+            resolved_bindings = [
+                binding
+                for binding in matching_bindings
+                if _get_value(binding, "status") == "resolved"
+            ]
+
+            if not target_matches:
+                for binding in resolved_bindings:
                     target_file = (
                         _get_value(binding, "target_file")
                         or _get_value(binding, "module_file")
                     )
 
                     imported_name = (
-                        _get_value(binding, "imported_name") or base_name
+                        _get_value(binding, "imported_name")
+                        or base_name
                     )
 
                     if not target_file:
@@ -1396,14 +1451,16 @@ def _build_inheritance_relationship_rows(
 
                     target_matches.extend(
                         class_lookup.get(
-                            (normalize_file_path(target_file), imported_name),
+                            (
+                                normalize_file_path(target_file),
+                                imported_name,
+                            ),
                             [],
                         )
                     )
 
-            # Finally allow a globally unique qualified/simple class
-            # name match. Never select among duplicate names.
-            if not target_matches:
+            # 3. Globally unique qualified/simple class name.
+            if not target_matches and not has_external_binding:
                 target_matches = [
                     graph_id
                     for graph_id, candidate in classes.items()
@@ -1420,7 +1477,26 @@ def _build_inheritance_relationship_rows(
                 continue
 
             if not target_matches:
-                stats["unresolved_inheritances"] += 1
+                # An explicit external import is evidence that this base
+                # belongs to a dependency/framework, not a missing local
+                # class. Do not create a synthetic Neo4j node.
+                has_external_binding = any(
+                    _get_value(binding, "status") == "external"
+                    for binding in matching_bindings
+                )
+
+                has_ambiguous_binding = any(
+                    _get_value(binding, "status") == "ambiguous"
+                    for binding in matching_bindings
+                )
+
+                if has_external_binding:
+                    stats["external_inheritances"] += 1
+                elif has_ambiguous_binding:
+                    stats["ambiguous_inheritances"] += 1
+                else:
+                    stats["unresolved_inheritances"] += 1
+
                 continue
 
             target_graph_id = target_matches[0]
@@ -1433,7 +1509,7 @@ def _build_inheritance_relationship_rows(
                 "ingestion_id": ingestion_id,
                 "source_graph_id": source_graph_id,
                 "target_graph_id": target_graph_id,
-                "base_name": base_name,
+                "base_name": original_base_name,
             }
 
             inheritance_id = hashlib.sha256(
@@ -1463,6 +1539,8 @@ def _build_inheritance_relationship_rows(
             stats["resolved_inheritances"] += 1
 
     return rows, stats
+
+
 
 
 async def _sync_import_relationships(
@@ -1641,6 +1719,7 @@ async def sync_ingestion_to_neo4j(
 
     driver = get_neo4j_driver()
 
+    # 1. Synchronize repository, ingestion, files and declarations.
     async with driver.session() as session:
         await session.execute_write(
             _write_graph,
@@ -1649,17 +1728,20 @@ async def sync_ingestion_to_neo4j(
             file_batches,
         )
 
-        # Build deterministic resolver indexes from the persisted structures.
+    # 2. Build deterministic indexes from persisted source structures.
     file_index = build_file_index(ingestion_record.files)
     symbol_index = build_symbol_index(file_index)
     import_index = resolve_imports(file_index, symbol_index)
-    import_rows, import_stats = _build_import_relationship_rows(
-    ingestion_id=ingestion_record.id,
-    repository_id=ingestion_record.repository_id,
-    files=ingestion_record.files,
-    import_index=import_index,
-        )
 
+    # 3. Build confirmed import relationships.
+    import_rows, import_stats = _build_import_relationship_rows(
+        ingestion_id=ingestion_record.id,
+        repository_id=ingestion_record.repository_id,
+        files=ingestion_record.files,
+        import_index=import_index,
+    )
+
+    # 4. Build confirmed inheritance relationships.
     inheritance_rows, inheritance_stats = (
         _build_inheritance_relationship_rows(
             ingestion_id=ingestion_record.id,
@@ -1678,8 +1760,8 @@ async def sync_ingestion_to_neo4j(
         inheritance_rows[index:index + BATCH_SIZE]
         for index in range(0, len(inheritance_rows), BATCH_SIZE)
     ]
-     
 
+    # 5. Resolve source-level function and constructor calls.
     call_index = resolve_calls(
         file_index,
         symbol_index,
@@ -1689,9 +1771,10 @@ async def sync_ingestion_to_neo4j(
     function_lookup = _build_persisted_function_lookup(
         ingestion_record.files
     )
+
     class_lookup = _build_persisted_class_lookup(
-    ingestion_record.files
-)
+        ingestion_record.files
+    )
 
     file_id_by_path = {
         normalize_file_path(file.file_path): file.id
@@ -1699,32 +1782,33 @@ async def sync_ingestion_to_neo4j(
     }
 
     call_rows, call_stats = _build_call_relationship_rows(
-    ingestion_id=ingestion_record.id,
-    repository_id=ingestion_record.repository_id,
-    call_index=call_index,
-    function_lookup=function_lookup,
-    class_lookup=class_lookup,
-    file_id_by_path=file_id_by_path,
-)
+        ingestion_id=ingestion_record.id,
+        repository_id=ingestion_record.repository_id,
+        call_index=call_index,
+        function_lookup=function_lookup,
+        class_lookup=class_lookup,
+        file_id_by_path=file_id_by_path,
+    )
 
     call_batches = [
         call_rows[index:index + BATCH_SIZE]
         for index in range(0, len(call_rows), BATCH_SIZE)
     ]
 
-    # Replace only this ingestion's CALLS relationships.
+    # 6. Replace only this ingestion's confirmed CALLS relationships.
     async with driver.session() as session:
         calls_created = await session.execute_write(
             _sync_call_relationships,
             ingestion_record.id,
             call_batches,
         )
-        missing_neo4j_endpoints = max(
-            len(call_rows) - calls_created,
-            0,
-        )
 
-    # Replace only this ingestion's IMPORTS relationships.
+    missing_neo4j_endpoints = max(
+        len(call_rows) - calls_created,
+        0,
+    )
+
+    # 7. Replace only this ingestion's IMPORTS relationships.
     async with driver.session() as session:
         imports_created = await session.execute_write(
             _sync_import_relationships,
@@ -1732,15 +1816,15 @@ async def sync_ingestion_to_neo4j(
             import_batches,
         )
 
-    # Replace only this ingestion's INHERITS relationships.
+    # 8. Replace only this ingestion's INHERITS relationships.
     async with driver.session() as session:
         inheritances_created = await session.execute_write(
             _sync_inheritance_relationships,
             ingestion_record.id,
             inheritance_batches,
         )
-    
 
+    # 9. Calculate declaration counts.
     class_count = sum(
         len(file_row["classes"])
         for file_row in file_payloads
@@ -1756,6 +1840,7 @@ async def sync_ingestion_to_neo4j(
         for file_row in file_payloads
     )
 
+    # 10. Return synchronization statistics.
     return {
         "repositories": 1,
         "ingestions": 1,
@@ -1764,19 +1849,14 @@ async def sync_ingestion_to_neo4j(
         "functions": function_count,
         "methods": method_count,
 
+        # Call statistics.
         "total_calls": call_index.total_calls,
         "resolved_calls": call_stats["resolved_calls"],
         "non_resolved_calls": call_stats["non_resolved_calls"],
         "calls_created": calls_created,
-        "missing_call_endpoints": call_stats["missing_call_endpoints"],
-
-        "total_imports": import_stats["total_imports"],
-        "resolved_imports": import_stats["resolved_imports"],
-        "unresolved_imports": import_stats["unresolved_imports"],
-        "ambiguous_imports": import_stats["ambiguous_imports"],
-        "external_imports": import_stats["external_imports"],
-        "imports_created": imports_created,
-        "missing_import_endpoints": import_stats["missing_import_endpoints"],
+        "missing_call_endpoints": call_stats[
+            "missing_call_endpoints"
+        ],
         "missing_callers": call_stats["missing_callers"],
         "missing_targets": call_stats["missing_targets"],
         "missing_source_files": call_stats["missing_source_files"],
@@ -1785,6 +1865,18 @@ async def sync_ingestion_to_neo4j(
         "call_rows_built": len(call_rows),
         "missing_neo4j_endpoints": missing_neo4j_endpoints,
 
+        # Import statistics.
+        "total_imports": import_stats["total_imports"],
+        "resolved_imports": import_stats["resolved_imports"],
+        "unresolved_imports": import_stats["unresolved_imports"],
+        "ambiguous_imports": import_stats["ambiguous_imports"],
+        "external_imports": import_stats["external_imports"],
+        "imports_created": imports_created,
+        "missing_import_endpoints": import_stats[
+            "missing_import_endpoints"
+        ],
+
+        # Inheritance statistics.
         "total_inheritance_candidates": inheritance_stats[
             "total_inheritance_candidates"
         ],
@@ -1797,12 +1889,11 @@ async def sync_ingestion_to_neo4j(
         "ambiguous_inheritances": inheritance_stats[
             "ambiguous_inheritances"
         ],
+        "external_inheritances": inheritance_stats[
+            "external_inheritances"
+        ],
         "inheritances_created": inheritances_created,
         "missing_inheritance_endpoints": inheritance_stats[
             "missing_inheritance_endpoints"
         ],
     }
-
-
-
- 

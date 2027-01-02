@@ -48,6 +48,13 @@ async def main(ingestion_id: int) -> None:
         print(f"Ambiguous:           {stats['ambiguous_inheritances']}")
         print(f"INHERITS created:    {stats['inheritances_created']}")
         print(f"Missing endpoints:   {stats['missing_inheritance_endpoints']}")
+        print(f"External:            {stats['external_inheritances']}")
+
+        print(f"Missing callers:    {stats['missing_callers']}")
+        print(f"Missing targets:    {stats['missing_targets']}")
+        print(f"Missing source:     {stats['missing_source_files']}")
+        print(f"Call rows built:    {stats['call_rows_built']}")
+        print(f"Neo4j missing:      {stats['missing_neo4j_endpoints']}")
 
     finally:
         await close_neo4j()

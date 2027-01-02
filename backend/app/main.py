@@ -15,10 +15,15 @@ from app.api.routes.organization import router as organization_router
 from app.api.routes.repositories import router as repository_router
 from app.api.routes.github_installations import router as github_installation_router
 from app.api.routes.impact_analysis import router as impact_analysis_router
+from app.api.routes.investigations import (
+    router as investigation_router,
+)
 
 from app.api.routes.dependency_graph import router as dependency_graph_router
 
 from fastapi.middleware.cors import CORSMiddleware
+
+
 
 import logging
 
@@ -60,6 +65,7 @@ app.include_router(repository_router)
 app.include_router(github_installation_router)
 app.include_router(impact_analysis_router)
 app.include_router(dependency_graph_router)
+app.include_router(investigation_router)
 
 app.add_middleware(
     CORSMiddleware,
